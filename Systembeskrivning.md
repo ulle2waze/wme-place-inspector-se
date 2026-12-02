@@ -1,0 +1,235 @@
+# WPI – System- och processbeskrivning
+
+Version 0.18.0 · uppdaterad 2026-12-02 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+
+## Syfte och omfattning
+
+Dokumentet beskriver hur WPI 0.18.0 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
+
+WPI är ett Tampermonkey-skript i en enda fil, cirka 9 600 rader och 450 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.17.31. Mätvärdena står i avsnittet om mätresultat.
+
+## Arkitektur
+
+WPI består av en WME-flik som styr och två sorters arbetsflikar som gör AI-jobben. De samarbetar enbart genom Tampermonkeys delade lagring.
+
+![WPI:s delar: en WME-flik, två sorters arbetsflikar och den delade lagringen](arkitektur.svg)
+
+Heldragna pilar är läsning och skrivning i GM-lagringen. Streckade pilar betyder att WME öppnar en flik. Flikarna anropar aldrig varandra direkt.
+
+- **Samma fil, tre roller.** I WME bygger skriptet panelen. I en ChatGPT- eller Gemini-flik som WPI öppnat, med `wpi_worker=1` och jobbets token i adressen, blir det arbetare för just det jobbet. Vanliga ChatGPT- och Gemini-flikar påverkas inte.
+- **Kommunikation.** Jobb, status och svar skrivs som nycklar per jobbtoken, till exempel `wpi-gemini-<token>-status`. Lyssnare (`GM_addValueChangeListener`) väcker mottagaren direkt, och regelbunden kontroll fångar det som missas i dolda flikar.
+- **Lås.** Gemini-flikarna delar ett Web Locks-lås, eftersom de ligger på samma webbplats.
+- **Källor.** Google-texten läses från platsens service providers i WME. Källsidor hämtas med Tampermonkeys nätverksanrop.
+- **AI Gateway (valfri).** *Granska med AI* skickar frågan till en egen Cloudflare Worker i stället för till webbchattarna. Den används inte i det vanliga flödet.
+
+## Granskningsflödet steg för steg
+
+En granskning går från Start i WME, via en Gemini- och en ChatGPT-flik, tillbaka till WME:s jämförelsetabell. Stegen nedan gäller en plats med båda AI:erna och Gemini-flödet *En fråga*.
+
+1. **Start.** Användaren klickar Start i kartöversikten eller GPT/✦ i panelen. Startkön tar platsen när den står först.
+2. **Underlag.** WME väljer platsen, tar en ögonblicksbild av dess värden och väntar högst 5 s på texten från Google-länken under service providers. Frågan byggs av platsens fakta, Google-texten och JSON-mallen.
+3. **Gemini-jobb.** WME skriver jobbet till GM-lagringen och ställer det i Gemini-kön. När kön släpper öppnas gemini.google.com i en bakgrundsflik med jobbets token i adressen.
+4. **Gemini skickar.** Fliken tar skrivfältslåset, väntar om någon ChatGPT-flik startar, laddar om sidan om den väntat mer än 4 s, klickar på tillfällig chatt och bekräftar läget. Sedan fyller den i frågan, kontrollerar texten, klickar Skicka och bekräftar att frågan i chatten är WPI:s. Frågan räknas som mottagen och låset släpps.
+5. **GPT-jobb.** WME håller jobbet enligt GPT-startläget, tilldelar sedan en GPT-bana och öppnar eller återanvänder dess ChatGPT-flik. Fliken väntar tills sidan är klar, kontrollerar att användaren är inloggad, slår på och bekräftar tillfällig chatt, fyller i, kontrollerar och skickar. Frågan räknas som skickad när skrivfältet tömts och svaret börjat skrivas.
+6. **Svaren.** Gemini-fliken väntar tills svarstexten varit oförändrad en tid, läser JSON-blocket, lagar det eller ställer en rättningsfråga, och skriver svaret till GM-lagringen. ChatGPT-fliken läser svaret från ChatGPT:s eget svarsflöde eller från sidan.
+7. **Import.** WME får svaren via lyssnare på GM-lagringen och regelbunden kontroll: var 500:e ms för GPT och var 1,5 s för Gemini. Svaret valideras, plats-ID kontrolleras och Geminis webbplatsförslag provas. Sedan visas jämförelsetabellen och rutorna blir gröna.
+8. **Användaren.** Förslag förs in lokalt i WME med ✎ och sparas av användaren. När WPI ser att ändringarna sparats blir rutorna svarta.
+
+Om ett steg misslyckas stoppar jobbet med ett meddelande i stället för att gå vidare, se Krav och skydd.
+
+## Köer och startregler
+
+Tre köer och ett lås ser till att en Gemini-flik aldrig klickar samtidigt som en annan Gemini-flik eller medan en ChatGPT-sida startar. Allt annat får ske parallellt, till exempel att AI:erna skriver sina svar.
+
+**Startkön (WME).** Varje klick på Start i kartöversikten läggs i kön direkt. Kön startar en plats i taget: väljer platsen i WME, väntar högst 5 s på Google-texten från service providers, bygger frågan, skapar Gemini-jobbet och sedan GPT-jobbet. Tiden i kartöversikten räknas från klicket.
+
+**Gemini-kön (WME).** Högst 5 Gemini-jobb samtidigt. Bara en Gemini-flik i taget får vara öppen utan att dess fråga är mottagen. Nästa flik öppnas först när föregående fråga är mottagen (`reviewAcceptedAt`). En flik som hängt sig släpper kön efter 60 s.
+
+**Skrivfältslåset (Gemini-flikarna).** Web Locks-låset `wpi-gemini-composer-v1` tas före klicket på tillfällig chatt och släpps när frågan är mottagen. Under tiden publicerar fliken `composerBusyAt` i sin status, så att WME inte startar någon ChatGPT-flik.
+
+**GPT-banorna (WME).** Högst 5 ChatGPT-flikar per WME-flik. Flikarna återanvänds mellan jobb och stängs med *Avsluta GPT-sessioner*. WME stoppar ett GPT-jobb som inte gett ett komplett svar inom 10 minuter.
+
+**GPT-startlägen.** Avgör när ett GPT-jobb släpps (`geminiChatBusy`). Ett jobb som hållits i 5 minuter släpps alltid.
+
+| Läge | GPT för en plats släpps när | Nästa Gemini-flik öppnas när |
+| --- | --- | --- |
+| efter Geminis fråga (standard) | alla Gemini-jobb har fått sina frågor mottagna | föregående fråga är mottagen |
+| plats för plats | den egna platsens Gemini-fråga är mottagen och ingen Gemini-flik klickar | föregående fråga är mottagen och ingen ChatGPT-flik startar |
+| efter Geminis svar | alla Gemini-svar är klara | föregående fråga är mottagen |
+
+I *plats för plats* släpps GPT-jobbet innan nästa Gemini-flik öppnas (`releaseEligibleGpt`), och WME försöker öppna nästa Gemini-flik var 500:e ms tills ChatGPT-fliken har skickat.
+
+**Gemini väntar på ChatGPT.** Varje WME-flik publicerar hur många av dess ChatGPT-flikar som startat men inte skickat sin fråga, i en egen nyckel `wpi-gpt-starting-v1:<flikens id>`. Gemini summerar räknare som uppdaterats de senaste 20 s och väntar med sina klick så länge summan är större än noll, högst 45 s.
+
+**Uppmätta tider med fem platser**, startade inom 6–10 s:
+
+| Läge | Första platsen klar | Därefter | Alla klara |
+| --- | --- | --- | --- |
+| efter Geminis fråga | 1:14–1:42 (alla nästan samtidigt) | – | 1:27–1:44 |
+| plats för plats | 35–40 s | en plats var 21–26 s | 2:03–2:09 |
+
+En ensam plats tar 29–35 s i alla lägen. I *plats för plats* tar varje steg cirka 23 s: Gemini-fliken öppnas och skickar på cirka 6,5 s, och ChatGPT behöver cirka 16 s från start till skickad fråga.
+
+## Krav och skydd
+
+Två krav får aldrig brytas: tillfällig chatt ska vara bekräftad innan en fråga skickas, och varje svar ska kontrolleras mot rätt plats-ID. Övriga skydd finns för att granskningen ska gå fram eller stoppa tydligt i stället för att hänga.
+
+| Skydd | Hur det fungerar | Diagnoshändelse |
+| --- | --- | --- |
+| Tillfällig chatt alltid | Valet att stänga av tillfälliga chattar och den äldre direktfrågan till Gemini är borttagna (0.17.31). | – |
+| Bekräftad tillfällig chatt | Gemini: ett enda klick, sedan bekräftelse via knappens läge eller sidans välkomsttext inom 8 s. Kontrolleras igen direkt före första sändningen. Saknas bekräftelse skickas ingen fråga. | `gemini-temporary-confirmed`, `gemini-temporary-unconfirmed` |
+| Läget före följd- och rättningsfrågor | Loggas men spärrar ännu inte, tills loggarna visar att kontrollen är pålitlig mitt i ett samtal. | `gemini-temporary-recheck` |
+| Rätt plats-ID | Svaret måste innehålla platsens ID. Annars importeras det inte. | – |
+| Frågan som syns är WPI:s | Efter sändning jämförs frågan i chatten med den skickade texten. Avviker den används svaret inte. | `gemini-send-confirmed` |
+| Nyladdad sida före klicket | En Gemini-flik som väntat mer än 4 s sedan skriptet startade laddar om sidan före klicket på tillfällig chatt, högst två gånger. Kontrolleras både vid jobbets start och direkt före klicket. | `gemini-fresh-reload` |
+| Ett klick i taget | Skrivfältslåset mellan Gemini-flikar. Saknar webbläsaren Web Locks stoppar Gemini med ett besked. | `gemini-composer-lock` |
+| Ingen ChatGPT-start under Geminis klick | GPT-startlägena och Geminis väntan på räknarna, se Köer och startregler. | `gemini-waited-for-gpt`, `gpt-released-after-gemini` |
+| Stopp vid ignorerade klick | Tre ignorerade klick i rad stoppar alla Gemini-jobb som inte skickat sin fråga, med ett rött besked. | `gemini-clicks-ignored`, `gemini-stopped-unresponsive` |
+| Utloggad ChatGPT | Syns ”Logga in” och ingen knapp för tillfällig chatt i 3 s stoppas alla GPT-jobb som inte skickats, med ett rött besked. Inget nytt försök. | `chatgpt-logged-out` |
+| Inga dubbla sändningar | Kan en sändning inte bekräftas skickas den inte igen automatiskt. Gemini laddar bara om sidan och försöker igen när frågan bevisligen inte syns i chatten, högst två gånger. | `gemini-send-unconfirmed`, `gemini-send-restart` |
+| Tidsgränser | GPT stoppas efter 10 minuter utan svar. Ett hållet GPT-jobb släpps efter 5 minuter. | `review-time-limit` |
+
+## Svarsformat och validering
+
+AI:n svarar med ett kompakt JSON-objekt som WPI expanderar, lagar om det går och annars rättar med en ny fråga i samma chatt. Ett svar som inte klarar valideringen importeras aldrig.
+
+**Format.** Frågan ber om schemat `wpi-ai-0.7`. WPI accepterar `wpi-ai-0.5`–`0.7` och expanderar allt till `wpi-ai-0.5` innan importen.
+
+- `placeId` och `placeName` identifierar platsen.
+- `sources` är en lista med källor som raderna hänvisar till med nummer.
+- `checks` har en rad per fält: fältnamn, statuskod, föreslaget värde, förklaring och käll-ID. Fälten är Namn, Kategori, Gatunamn, Husnummer, Ort, Beskrivning, Webbplats, Telefon, Services och Öppettider, plus Verksamhetsstatus.
+- Statuskoderna är OK (överensstämmer), AV (avviker), SA (saknas i WME), OV (kan inte verifieras) och MK (manuell kontroll).
+- Fyra avsnitt i fast ordning: `verifiedOpeningHours`, `categorySuggestion`, `descriptionSuggestion` och `openingHoursNote`, vart och ett som `[värde, [käll-ID]]`.
+
+**Validering vid expansion.** Varje kontrollrad måste ha rätt form, känd statuskod och giltiga käll-ID. Kategori, beskrivning och anteckning om öppettider utan källa tas bort i stället för att importeras. Verifierade öppettider kräver alltid källa. Underkänns en rad loggas dess form, med text maskerad (`gemini-json-error-shape`).
+
+**Lokal lagning (`parseWpiJson`).** Körs bara på JSON-blocket och bara när `JSON.parse` misslyckas. Lagningen loggas (`gemini-json-repaired`, med insatta fältnamn).
+
+| Fel som Gemini gör | Lagning |
+| --- | --- |
+| Ogiltiga escape-tecken | Escape-tecknet tas bort |
+| Kommatecken före `}` eller `]` | Tas bort |
+| Fältnamn utan citattecken på översta nivån | Citattecken sätts in |
+| `[` före ett fältnamn, ibland med en extra `]` efter värdet | Båda tas bort |
+| Utelämnat fältnamn efter öppettiderna | Nästa namn i den fasta ordningen sätts in, bara om det saknas i svaret |
+| Ensamt citattecken i stället för tom förklaring, före en lista med käll-ID | `""` sätts in |
+
+**Rättningsfråga.** Går svaret varken att läsa eller laga skickar Gemini en rättningsfråga i samma tillfälliga chatt, med felet beskrivet, och väntar högst 60 s på ett nytt svar. En rättning kostar 10–15 s.
+
+**Kontroller vid import.** Svaret måste ha rätt plats-ID. Alla källadresser passerar `safeUrl` och måste vara https till en publik adress. Ett nytt webbplatsförslag från Gemini hämtas och underkänns om sidan är en felsida eller omdirigeras till en annan sida (`gemini-website-check-passed`, `-failed`).
+
+## Mätresultat som styr konstruktionen
+
+De viktigaste reglerna i WPI bygger på mätningar, inte på antaganden. Två tidigare slutsatser visade sig vara fel när fler loggar analyserades, så en regel som ser onödig ut ska kontrolleras mot loggarna innan den tas bort.
+
+**Geminis klick på tillfällig chatt kräver en nyladdad sida.** Tiden räknas från att skriptet startade i fliken till klicket.
+
+| Tid till klicket | Lyckade klick |
+| --- | --- |
+| under 3 s | 132 av 132 |
+| 3–6 s | 14 av 16 |
+| 6–10 s | 1 av 6 |
+| 10 s eller mer | 0 av 38 |
+
+**Övriga mätresultat**
+
+| Observation | Mätvärde | Följd i koden |
+| --- | --- | --- |
+| Geminis klick på Skicka när en ChatGPT-sida laddat de senaste 8 s | 6 av 13 missades, mot 2 av 194 annars | Gemini och ChatGPT startar aldrig samtidigt. Läget ”samtidigt” provades i 0.17.21 och 0.17.27 och fick Gemini att haverera båda gångerna. |
+| Klick på tillfällig chatt inom 4 s medan ChatGPT-sidor laddade | 11 av 11 lyckades | ChatGPT stör inte klicket på tillfällig chatt, bara Skicka. |
+| Flera Gemini-flikar klickade på tillfällig chatt samtidigt | 2 av 8 bekräftades (0.17.12) | Skrivfältslåset tas före klicket. |
+| Ett andra klick på tillfällig chatt | hjälpte 0 av 15 gånger | Bara ett klick, sedan omladdning. |
+| Timers i dolda flikar | 3–14 s försenade under belastning, WME-fliken upp till 11 s | Räknare räknas som aktuella i 20 s. |
+| ChatGPT-sidan blir användbar | cirka 8 s efter att fliken öppnats | Tiden går inte att påverka från WPI. |
+| Fem ChatGPT-flikar startade samtidigt | frågan skickad efter 32–39 s i stället för cirka 15 s, svaren 19–22 s i stället för 10–14 s | Skäl till läget plats för plats. |
+| Geminis upptaget-indikator (`aria-busy`) | fastnar i dolda flikar | Svaret bedöms klart när texten varit oförändrad en tid. |
+| En fråga i stället för två till Gemini | 10–15 s snabbare per plats, jämförbar kvalitet | Gemini-flödet ”En fråga” är standard sedan 0.17.21. |
+
+De två slutsatser som fick rättas: i 0.17.22 trodde vi att varje ChatGPT-start stör Gemini, och i 0.17.26 att en annan Gemini-sida som laddar gör det. I båda fallen hade Gemini-flikarna egentligen stått och väntat för länge före klicket.
+
+## Diagnostik
+
+Alla flikar loggar tidsatta händelser till en gemensam logg, och *Kopiera AI-logg* exporterar de 2 000 senaste som text. Det är den loggen som alla analyser i det här dokumentet bygger på.
+
+- **Skrivning:** `wpiDiag(händelse, data, jobbtoken)` i varje flik. Varje händelse får tid, källa (WME, ChatGPT eller Gemini), flikens id, version, synlighet och fokus.
+- **Lagring:** en ström per flik i GM-lagringen under `wpi-gpt-diagnostics-v1:`, högst 300 händelser per flik. Rensningen behåller 60 strömmar, jobbflikar först och högst 10 inaktiva, och tar bort strömmar äldre än 7 dagar.
+- **Fördröjda timers:** WME loggar när dess timer kommit mer än 7 s för sent (`wme-timer`), arbetsflikarna när den kommit mer än 12 s för sent (`worker-timer`).
+- **Integritet:** loggen innehåller platsnamn, plats-ID, adresser och källadresser, men inte frågornas eller svarens text. När ett JSON-svar underkänns loggas bara formen, med bokstäver ersatta av `a` och siffror av `9`.
+- **Övriga exporter** under Diagnostik: adressdiagnostik, frågejämförelse (korta utdrag från högst åtta jobb där frågetexten avvek) och Gemini-testdata.
+
+Viktiga händelser att leta efter i en logg: `map-start-queued`, `gemini-tab-opened` (med kötid), `gpt-released-after-gemini` (med hålltid), `temporary-chat-click`, `gemini-temporary-confirmed`, `gemini-send-confirmed`, `send-confirmed`, `gemini-answer-ready`, `answer-source`, `gemini-fresh-reload`, `gemini-json-repaired` och `gemini-correction-sent`.
+
+## Test och kvalitetssäkring
+
+Varje version provas först automatiskt mot föregående version och sedan på riktigt med fem standardplatser i WME. Simulatorerna kan inte återskapa Geminis och ChatGPT:s verkliga tidsbeteende, så den riktiga körningen och dess logg avgör.
+
+**Automatiska tester** (körs med Node och jsdom, utanför webbläsaren):
+
+| Test | Vad det provar |
+| --- | --- |
+| `gemini-sim.js` + `loop.sh` | Gemini-arbetaren mot en simulerad Gemini-sida i 36 scenarier: missade klick, tillfällig chatt som inte slås på, trasig JSON, rättningsfrågor, väntan på GPT, långsam sida och omladdningar |
+| `wme-smoke.js` | Att panelen laddas i WME utan fel |
+| `wme-check.js` | Gemini-köns regler för när nästa flik får öppnas |
+| `wme-hold-check.js` | Startkön, GPT-startlägena och räknarna per WME-flik |
+| `map-queue-check.js`, `cell-check.js`, `alert-check.js` | Rutornas färger, tabellens celler och röda meddelanden |
+| `json-repair-check.js` | Lokal JSON-lagning och kontrollradernas validering |
+| `prompt-check.js`, `google-hint-check.js`, `google-context-check.js`, `srcid-check.js` | Frågornas innehåll, jämfört med föregående version |
+| `chatgpt-temp-check.js`, `chatgpt-loggedout-check.js`, `chatgpt-unready-check.js` | ChatGPT-arbetaren: tillfällig chatt, utloggning och sidor som inte är klara |
+| `prune-check.js` | Rensningen av diagnostikloggen |
+
+**Regression.** Alla simulatorscenarier körs mot både ny och föregående version, och utfallen jämförs. Varje skillnad ska vara avsiktlig och förklarad.
+
+**Riktig körning.** De fem standardplatserna (ICA, Kemtvätt, MatHem, Mystältet och Kouzina) körs i WME med det läge som ändrats. Loggen analyseras med skript som läser AI-loggen och räknar tider, köer och utfall per klick.
+
+Testerna och analysskripten finns ännu bara i utvecklingsmiljön och bör läggas i samma repo som skriptet.
+
+## Versions- och releaseprocess
+
+Varje ändring som lämnas ut får ett nytt versionsnummer, och ingen version lämnas ut utan att testerna gått igenom. Betan distribueras från GitHub. Greasy Fork används först när WPI är klart för alla.
+
+**Versionsnummer.** Betan började med 0.18.0. Rättningar under betan ökar sista siffran (0.18.1, 0.18.2 …), större ändringar ger 0.19.0, och 1.0.0 blir första versionen för alla. Numret består bara av siffror och måste alltid öka, annars hämtar Tampermonkey inte uppdateringen. Numret står på tre ställen som alltid ändras tillsammans: `@version` i skripthuvudet, `WPI_DIAG_VERSION` och `VERSION`. Panelens rubrik visar numret med tillägget *BETA*.
+
+**Från ändring till utlämning**
+
+1. Spara föregående version som jämförelse.
+2. Gör ändringen och öka versionsnumret på alla tre ställen.
+3. Syntaxkontroll med `node --check`.
+4. Kör de automatiska testerna och regressionen mot föregående version.
+5. Lämna ut filen.
+6. Kör de fem standardplatserna i WME och exportera AI-loggen.
+7. Analysera loggen. Bekräftar den inte ändringen rättas den i nästa version.
+8. När versionen är godkänd: ladda upp filen till main på GitHub och skapa en release, se *Distribution under betan*.
+
+**Distribution under betan.** Skriptet ligger i det publika repot [ulle2waze/wme-place-inspector-se](https://github.com/ulle2waze/wme-place-inspector-se) som `WME_Place_Inspector_SE.user.js`. Filnamnet ändras aldrig, eftersom `@updateURL` och `@downloadURL` pekar på filens raw-adress i `main`. Repot måste vara publikt: från ett privat repo kan Tampermonkey inte hämta filen utan inloggning. Tampermonkey letar efter uppdateringar en gång per dygn, och testarna kan tvinga fram en kontroll i Tampermonkeys meny. raw.githubusercontent.com kan visa den gamla filen i upp till 5 minuter efter en uppladdning. Varje utlämnad version får en release med taggen `vX.Y.Z`, markerad som förhandsversion, med ändringslogg och filen som bilaga. Felrapporter tas emot som ärenden (Issues) i repot, men diagnostikloggar skickas direkt till utvecklaren, eftersom ärendena är offentliga. Manualen och den här beskrivningen ligger i repot som Markdown-filer.
+
+**Publicering för alla.** WPI publiceras på Greasy Fork och synkas från GitHub via webhook. Greasy Forks regler kräver att koden inte är minifierad och att skriptet är högst 2 MB. WPI är 0,45 MB och o-minifierat.
+
+## Kända begränsningar och öppna punkter
+
+Inga kända fel finns i 0.18.0, men några beslut och städningar återstår.
+
+**Beslut som behövs**
+
+- [x] Adress till GitHub-repot, så att `@updateURL` och `@downloadURL` kan läggas in.
+- [ ] Grundinställning för GPT-start vid ny installation: *efter Geminis fråga* eller *plats för plats*.
+- [ ] Om kontrollen av tillfällig chatt före följd- och rättningsfrågor ska bli en spärr, när loggarna visat att den är pålitlig.
+
+**Städning**
+
+- [ ] Ta bort koden för den äldre Gemini-frågan (cirka 250 rader). Den kan inte längre startas.
+- [ ] Ta ställning till om Gemini-flödena *Två frågor* och *0.17.9-flöde* behövs, eller kan tas bort.
+- [ ] Lägg testerna och analysskripten i repot.
+
+**Granskningsfynd som lämnats utanför**
+
+- En fråga som ännu inte går att läsa räknas som mottagen. Det har aldrig hänt i loggarna.
+- En duplicerad WME-flik delar ID med originalet. Bedömt att det inte förekommer.
+- En källadress som användaren själv skriver in kontrolleras inte lika hårt som en adress från Gemini.
+- Vid import av ett svar för en nedlagd eller flyttad verksamhet får saknade fält ett tomt WME-värde.
+
+**Begränsningar**
+
+- Bara provat i Chrome. Gränssnitt och frågor finns bara på svenska.
+- ChatGPT och Gemini har användningsgränser, särskilt med gratiskonton, och ChatGPT kan logga ut mitt i en körning.
+- I standardläget blir ingen plats klar förrän nästan alla är klara. I *plats för plats* tar hela satsen längre. Inget läge ger både första svaret tidigt och kortast total tid, eftersom Geminis klick och ChatGPT:s start inte kan ske samtidigt.
+- *Granska med AI* kräver en egen AI-server.

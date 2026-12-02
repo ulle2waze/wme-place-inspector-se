@@ -25,6 +25,11 @@ Ett Tampermonkey-skript för Waze Map Editor (WME). Det låter ChatGPT och Gemin
 
 När Tampermonkey frågar om WPI får hämta en webbsida, välj **Tillåt alltid alla domäner** (*Always allow all domains*). WPI hämtar då och då en platss webbplats för att kontrollera att länken stämmer. Sidorna hämtas utan dina inloggningsuppgifter.
 
+## Dokumentation
+
+- [Användarmanual](Anvandarmanual.md): installation, panelen, kartöversikten, jämförelsetabellen och felmeddelanden.
+- [System- och processbeskrivning](Systembeskrivning.md): hur WPI är uppbyggt, regler, mätresultat och releaseprocess. För den som underhåller skriptet.
+
 ## Uppdateringar
 
 Tampermonkey hämtar nya versioner automatiskt, normalt en gång per dygn. Vill du uppdatera direkt, öppna Tampermonkey-menyn och välj **Sök efter uppdateringar** (*Check for userscript updates*).
