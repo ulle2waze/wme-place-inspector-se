@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.0 · uppdaterad 2026-12-02 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.3 · uppdaterad 2026-12-04 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.0 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.3 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -70,10 +70,11 @@ En granskning med både ChatGPT och Gemini tar ungefär 30–40 sekunder för en
 
 Några saker att tänka på:
 
-- **Låt AI-flikarna vara.** Klicka inte i dem och stäng dem inte medan en granskning pågår. WPI arbetar i dem åt dig.
+- **Låt AI-flikarna vara.** Klicka inte i dem och stäng dem inte medan en granskning pågår. WPI arbetar i dem åt dig. Stänger du ändå en ChatGPT-flik mitt i en granskning stoppar WPI den med ett rött besked.
 - **Tillfällig chatt är alltid på.** WPI skickar aldrig en fråga om tillfällig chatt inte går att bekräfta. Då stoppar granskningen i stället.
 - **Google-länken hjälper.** Har platsen en service provider med länk till Google skickar WPI med den. Den innehåller ofta adressen även när adressen saknas i WME.
-- **Officiell butikssida.** Klistra in platsens egen webbsida under **Granska med AI → Officiell butikssida** om Gemini har svårt att hitta rätt källa. WPI hämtar då sidan och skickar med den till Gemini.
+- **Officiell butikssida.** Klistra in platsens egen webbsida under **Granska med AI → Officiell butikssida** om Gemini har svårt att hitta rätt källa. WPI hämtar då sidan och skickar med den till Gemini. Adressen kan skrivas med eller utan https://.
+- **Svar utan källor.** Svarar Gemini utan källor har den oftast inte sökt på webben. WPI ställer då frågan en gång till i en ny tillfällig chatt, sist i Gemini-kön. Under väntan är Gemini-rutan blå. Ger även andra försöket inga källor visas en röd varning.
 - **ChatGPT-flikarna återanvänds.** De ligger kvar mellan granskningar. Stäng dem med **Avsluta GPT-sessioner** under Diagnostik när du är klar för dagen.
 
 ## Kartöversikten och startkön
@@ -86,9 +87,9 @@ Raden direkt ovanför tabellen förklarar färgerna med samma rutor som i tabell
 
 - **Redigerad:** när platsen senast ändrades i WME.
 - **Start, GPT, Gemini, Tid:** starta en granskning, AI:ns läge och hur länge granskningen tagit sedan du klickade.
-- **Kat., Adress, Beskr., Provider, Webb, Tel., Services, Tider:** 🟩 ifyllt, 🟨 kontrollera, 🟥 saknas eller ogiltigt.
+- **Kat., Adress, Beskr., Provider, Webb, Tel., Services, Tider:** 🟩 ifyllt, 🟨 kontrollera, 🟥 saknas eller ogiltigt. Rutorna uppdateras direkt när platsen ändras, även innan du sparat.
 
-**Filter:** välj kategorier, dölj platser där allt är ifyllt, eller dölj platser som redigerats de senaste dagarna. **Läs om kartvyn** hämtar platserna på nytt efter att du flyttat kartan.
+**Filter:** välj kategorier, dölj platser där alla WME-fält är ifyllda (även om ett AI-svar inte är markerat), eller dölj platser som redigerats de senaste dagarna. **Läs om kartvyn** hämtar platserna på nytt efter att du flyttat kartan.
 
 **Starta flera platser**
 
@@ -102,7 +103,7 @@ En plats med ett AI-svar som du inte har följt upp ligger kvar i listan även n
 
 | Färg | Betyder | Klick på rutan |
 | --- | --- | --- |
-| Blå | Väntar: i startkön eller på sin tur | Tar bort platsen ur startkön |
+| Blå | Väntar: i startkön, på sin tur eller på ett nytt försök när Gemini svarat utan källor | Tar bort platsen ur startkön |
 | Röd | AI:n arbetar | Stoppar granskningen |
 | Grön | Svaret är klart | Markerar platsen som klar (svart) |
 | Svart | Sparat i WME eller markerat som klart | Tar bort markeringen |
@@ -154,7 +155,7 @@ Du bestämmer vilka förslag som förs in, och du sparar alltid själv med WME:s
 3. Kontrollera platsen i WME:s eget redigeringsfält.
 4. Spara i WME. När WPI ser att ändringarna sparats blir platsens ruta svart i kartöversikten.
 
-Vill du ångra innan du sparat använder du WME:s ångra-knapp som vanligt. För laddstationer lägger **✎** in laddaren i WME:s formulär för nya laddare. Importerade laddare är låsta i WME och kan inte ändras av WPI.
+Vill du ångra innan du sparat använder du WME:s ångra-knapp som vanligt. För laddstationer lägger **✎** in laddaren i WME:s formulär för nya laddare. Importerade laddare är låsta i WME och kan inte ändras av WPI. Saknar platsen adress helt i WME använder WPI kartområdets län och land när gata, husnummer eller ort läggs in.
 
 ## Inställningar
 
@@ -185,8 +186,14 @@ Meddelanden som kräver att du gör något visas i rött i panelen och i kartöv
 | Alla GPT-platser är upptagna / Alla Gemini-granskningar pågår | Vänta tills någon granskning är klar och klicka Start igen. |
 | Vänta tills startkön är klar. | WPI väljer platser i WME medan startkön arbetar. Vänta några sekunder innan du klickar på en annan plats. |
 | WME har bytt plats. Starta granskningen igen från listan. | Platsen ändrades under starten. Starta om från kartöversikten. |
+| Gemini har nått sin användningsgräns. | Vänta tills gränsen återställs, eller granska med GPT. WPI stoppar de Gemini-granskningar som inte hunnit skickas. |
+| ChatGPT har nått sin användningsgräns. | Vänta tills gränsen återställs, eller granska med Gemini. WPI stoppar de GPT-granskningar som inte hunnit skickas. |
+| Gemini gav inga källor, inte heller i en ny chatt. | Kontrollera Geminis förslag extra noga, eller jämför med ChatGPT. |
+| ChatGPT-fliken stängdes innan svaret kom. | Starta om GPT-granskningen. |
+| Adressen i Officiell butikssida kan inte användas. | Skriv en hel adress, till exempel https://exempel.se, eller töm fältet. |
+| Platsen saknar adress i WME och WPI hittade inget län eller land för kartområdet. | Lägg in orten i WME först och prova sedan igen. |
 
-Om ChatGPT eller Gemini har nått sin dagliga gräns syns det som ett meddelande i AI-fliken, och granskningen misslyckas. Använd den andra AI:n så länge, eller vänta tills gränsen är återställd.
+Användningsgränserna nås oftast med gratiskonton, efter många frågor samma dag. Den andra AI:n fortsätter som vanligt så länge gränsen gäller.
 
 ## Rapportera fel under betan
 
