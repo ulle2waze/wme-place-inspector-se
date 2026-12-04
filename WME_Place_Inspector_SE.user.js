@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.3
+// @version      0.18.4
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -32,7 +32,7 @@
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.3';
+const WPI_DIAG_VERSION='0.18.4';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -1380,7 +1380,8 @@ if(location.hostname==='gemini.google.com'){
      'WPI såg inget läsbart slutsvar i Gemini-chatten.');
     const sourceCount=geminiAnswerSourceCount(answer);
     let noSources=false;
-    if(sourceCount===0){
+    // Inklistrad text har oftast inga källänkar. Där är ett svar utan källor det väntade.
+    if(sourceCount===0&&chatJob.purpose!=='pasted-text'){
      const searchRetryKey=base+'-search-retry';
      const searchRetries=Number(GM_getValue(searchRetryKey,0))||0;
      wpiDiag('gemini-no-sources',{attempt:searchRetries+1,chars:answer.length,flow},chatJob.token);
@@ -2798,7 +2799,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.3', host=unsafeWindow;
+const VERSION='0.18.4', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).
@@ -3087,6 +3088,57 @@ ${answerLead}
 - Förslag ska vara tom sträng vid OK och OV. Vid MK ska du returnera ditt mest sannolika WME-värde när källan innehåller tillräckligt underlag för en kvalificerad bedömning; skriv osäkerheten i förklaringen. Förklaring och openingHoursNote ska vara mycket korta, helst högst 120 tecken. Upprepa inte samma uppgift i båda; lägg öppettidskommentaren i openingHoursNote. Förklaring ska vara tom när status, förslag och källa räcker. Summary ska vara tom om inget gäller hela granskningen.`;
 }
 
+// Manuell import av fritext (0.18.4): AI:n gör om användarens inklistrade text till WPI:s
+// format för platsen. Ingen webbsökning; texten är enda underlaget.
+const WPI_PASTED_TEXT_MAX=14000;
+function pastedTextPrompt(r,text){
+ const v=r.place||{};
+ const payload={
+  placeId:String(v.id),
+  name:v.name??'',
+  address:r.address,
+  categories:r.audit?.categories||[],
+  allowedCategories:r.allowedCategories??[],
+  description:v.description??'',
+  website:v.url??'',
+  phone:v.phone??'',
+  services:uniqueServiceLabels(v.services),
+  openingHours:v.openingHours??[],
+  allowedServices:wmeServices.map(([,label])=>label)
+ };
+ const pasted=String(text||'').trim().slice(0,WPI_PASTED_TEXT_MAX);
+ return `Gör om den inklistrade texten nedan till WPI:s svarsformat för WME-platsen. Texten kommer från användaren och kan vara ett svar från en annan AI-tjänst, text från en webbsida eller egna anteckningar. Använd ENDAST den inklistrade texten. Sök inte på webben och lägg inte till egna uppgifter.
+
+INKLISTRAD TEXT:
+<<<
+${pasted}
+>>>
+
+Jämför texten med WME-uppgifterna nedan. Returnera exakt en kontroll för Namn, Kategori, Gatunamn, Husnummer, Ort, Beskrivning, Webbplats, Telefon, Services, Öppettider och Verksamhetsstatus.
+- OK: texten anger samma värde som WME.
+- SA: WME-fältet är tomt och texten anger ett värde.
+- AV: texten anger ett annat värde; ange exakt förslag.
+- OV: texten nämner inte uppgiften.
+- MK: texten är motstridig eller oklar; ange det mest sannolika värdet och förklara kort.
+- Gäller texten uppenbart en annan verksamhet eller plats: använd MK på Namn och förklara kort.
+- Kategori får endast föreslås från allowedCategories, och bara när texten tydligt anger verksamhetstypen.
+- Beskrivning: föreslå en neutral svensk mening, helst 60–140 och högst 180 tecken, endast när texten beskriver verksamheten. Ingen reklam, adress, telefon, URL eller öppettider.
+- Webbplats skrivs utan https://www. Telefon skrivs +46-RIKTNUMMER-NUMMER utan svensk inledande nolla.
+- Services får endast innehålla värden från allowedServices och bara de som texten tydligt anger. Ta inte med dubbletter eller Services som redan finns i WME.
+- Öppettider: Mån, Tis, Ons, Tor, Fre, Lör, Sön. Gruppera bara sammanhängande dagar med identiska tider. Flera intervall samma dag separeras med komma. Stängda dagar utelämnas. Hela dygnet skrivs "Mån–sön: Hela dagen".
+- Verksamhetsstatus: OK om texten inte säger något annat. Anger texten att verksamheten är stängd eller flyttad: MK med "Permanent stängd", "Tillfälligt stängd" eller "Flyttad" som förslag.
+- Källor: lägg en HTTPS-länk i sources bara om texten själv anger den som källa för en uppgift. Annars är sources tom och alla käll-ID [].
+
+WME-DATA:
+${JSON.stringify(payload)}
+
+Svara endast med giltig JSON på en enda rad i ett json-kodblock:
+{"schemaVersion":"wpi-ai-0.7","placeId":${JSON.stringify(String(v.id))},"placeName":${JSON.stringify(String(v.name??''))},"summary":"","sources":[],"verifiedOpeningHours":["",[]],"categorySuggestion":["",[]],"descriptionSuggestion":["",[]],"openingHoursNote":["",[]],"checks":[]}
+- checks: exakt [fält,statuskod,förslag,kort förklaring,[käll-ID]]. Behåll alla fem värden. Förslaget är tom sträng vid OK och OV och det verkliga värdet vid SA, AV och MK.
+- verifiedOpeningHours, categorySuggestion, descriptionSuggestion och openingHoursNote är ["",[]] om texten inte anger en källänk för just den uppgiften.
+- summary och förklaringar ska vara mycket korta eller tomma.`;
+}
+
 function geminiDiscoveryPrompt(r,officialHint='',searchPlace={}){
  const v=r.place||{};
  const part=aiAddressLabel;
@@ -3341,14 +3393,15 @@ function install(sdk){console.log('[WPI] Start v'+VERSION);let look=new Map(),ca
   </div>
 
   <details id="wpi-manual-import" style="margin-top:9px">
-   <summary style="cursor:pointer"><b>Manuell AI-import</b></summary>
+   <summary style="cursor:pointer"><b>Manuell import</b></summary>
    <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px">
     <button id="wpi-prompt" disabled>Kopiera AI-fråga</button>
     <button id="wpi-paste-ai" type="button" title="Klistra in AI-svar från urklipp">Klistra in AI-svar</button>
    </div>
-   <textarea id="wpi-ai-input" spellcheck="false" placeholder="Klistra in AI-svar här…" style="width:100%;box-sizing:border-box;min-height:75px;font:11px monospace;margin-top:5px"></textarea>
+   <textarea id="wpi-ai-input" spellcheck="false" placeholder="Klistra in ett AI-svar eller annan text om platsen, till exempel svaret från en annan AI-tjänst, text från en webbsida eller egna anteckningar…" style="width:100%;box-sizing:border-box;min-height:75px;font:11px monospace;margin-top:5px"></textarea>
+   <div style="font-size:10px;color:#5f6b73;margin-top:2px">WPI-JSON importeras direkt. Annan text tolkas av Gemini utan webbsökning. Resultatet visas i kolumnen Manuell.</div>
    <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:4px">
-    <button id="wpi-import" disabled>Importera svar</button>
+    <button id="wpi-import" disabled>Importera</button>
     <button id="wpi-clear">Rensa</button>
    </div>
   </details>
@@ -3544,7 +3597,7 @@ function install(sdk){console.log('[WPI] Start v'+VERSION);let look=new Map(),ca
   const resultKeys=current?.aiResults?Object.keys(current.aiResults).filter(k=>current.aiResults[k]):[];
   const hasAi=!!current?.ai||resultKeys.length>0;
   el('copy-ai-json').disabled=!hasAi;
-  content.querySelectorAll('[data-wpi-apply-source],[data-wpi-write],[data-wpi-edit], [data-wpi-edit-form] button').forEach(button=>{button.disabled=writingToWme;});
+  content.querySelectorAll('[data-wpi-apply-source],[data-wpi-write],[data-wpi-edit],[data-wpi-edit-apply],[data-wpi-edit-cancel],[data-wpi-edit-field]').forEach(button=>{button.disabled=writingToWme;});
   el('review-place').disabled=writingToWme||switchingGptPlace;
   const box=el('ai-result-actions');
   if(box)box.style.display=hasAi?'block':'none';
@@ -5187,6 +5240,7 @@ function currentFieldValue(r,key){
      ['services','Services'],['hours','Öppettider']
     ];
 
+  const editing=wmeEditActive(r);
   const sourceOrder=['chatgpt','gemini','gateway','manual'];
   const aiCols=sourceOrder
    .filter(key=>!!r?.aiResults?.[key])
@@ -5270,7 +5324,11 @@ function currentFieldValue(r,key){
     const chargerLocked=key==='chargers'&&chargersAreImported();
     const writeButton=key==='chargers'
       ?(chargerLocked?'':`<button type="button" data-wpi-write="chargers" data-wpi-source="${esc(sourceKey)}" title="Lägg in laddare i WME:s Add charger-formulär och tryck formulärets interna Spara" aria-label="Lägg in laddare" style="border:0;background:transparent;padding:0;margin:0;font-size:12px;line-height:1.1;cursor:pointer">✎</button>`)
-      :`<button type="button" data-wpi-write="${esc(key)}" data-wpi-source="${esc(sourceKey)}" title="Lägg in i WME – spara sedan i WME" aria-label="Lägg in i WME – spara sedan i WME" style="border:0;background:transparent;padding:0;margin:0;font-size:12px;line-height:1.1;cursor:pointer">✎</button>`;
+      :(()=>{
+        const fill=wmeEditActive()&&wmeEditable(key);
+        const title=fill?'Fyll i förslaget i redigeringen':'Lägg in i WME – spara sedan i WME';
+        return `<button type="button" data-wpi-write="${esc(key)}" data-wpi-source="${esc(sourceKey)}" title="${title}" aria-label="${title}" style="border:0;background:transparent;padding:0;margin:0;font-size:12px;line-height:1.1;cursor:pointer">✎</button>`;
+       })();
     const warn=chargerLocked
       ?`<span title="Importerade chargers är låsta i WME" style="color:#66717a;font-size:10px">låst</span>`
       :'';
@@ -5325,7 +5383,7 @@ function currentFieldValue(r,key){
   const rows=defs.map(([key,label])=>`
    <div style="display:grid;grid-template-columns:${cols};border-bottom:1px solid #c8d0d4;align-items:stretch">
     <div style="padding:4px 4px 4px 0;font-weight:600;line-height:1.18">${esc(label)}</div>
-    <div style="padding:4px 5px;border-left:1px solid #c8d0d4;line-height:1.18;min-width:0;overflow-wrap:anywhere">${currentFieldValue(r,key)}</div>
+    <div style="padding:${editing&&wmeEditable(key)?'2px 3px':'4px 5px'};border-left:1px solid #c8d0d4;line-height:1.18;min-width:0;overflow-wrap:anywhere">${editing&&wmeEditable(key)?wmeEditInput(r,key,label):currentFieldValue(r,key)}</div>
     ${aiCols.map(c=>`${beforeAiColumn(c,comparisonMarker(key))}<div class="wpi-ai-column ${c.closed?'wpi-ai-closed-cell':''}" ${c.closed?'title="AI anger permanent stängd – kontrollera verksamhetsstatus före inläggning"':''} style="border-left:1px solid #c8d0d4;line-height:1.18">${cellFor(c.view,key,c.key)}</div>`).join('')}
    </div>`).join('');
 
@@ -5333,7 +5391,9 @@ function currentFieldValue(r,key){
     ${header}${rows}
     <div style="display:grid;grid-template-columns:${cols};gap:0;padding-top:5px">
      <div></div>
-     <div class="wpi-ai-column"><button type="button" data-wpi-edit>Redigera</button></div>
+     <div class="wpi-ai-column">${editing
+      ?'<div style="display:flex;gap:4px;flex-wrap:wrap"><button type="button" data-wpi-edit-apply style="font-weight:700">Lägg in i WME</button><button type="button" data-wpi-edit-cancel>Avbryt</button></div>'
+      :'<button type="button" data-wpi-edit title="Redigera alla WME-fält på en gång">Redigera</button>'}</div>
      ${aiCols.map(c=>`${beforeAiColumn(c)}<div class="wpi-ai-column ${c.closed?'wpi-ai-closed-cell':''}"><button type="button" data-wpi-apply-source="${esc(c.key)}" ${c.closed?'title="AI anger permanent stängd – kontrollera verksamhetsstatus före inläggning"':''} aria-label="Lägg in alla från ${esc(c.label)}">Lägg in alla</button></div>`).join('')}
     </div>
     <details style="font-size:10px;margin-top:5px;color:#59666e">
@@ -5345,12 +5405,8 @@ function currentFieldValue(r,key){
      <span style="color:#b42318;font-weight:700">röd = saknad eller obekräftad källa</span>
      ${aiCols.some(c=>c.closed)?'<div style="color:#b91c1c;font-weight:700">Röd kolumn = AI anger permanent stängd.</div>':''}
     </details>
-    <form data-wpi-edit-form hidden style="margin-top:7px">
-     <label>WME-fält <select name="field">${defs.filter(([key])=>!['providers','chargers','paymentMethods'].includes(key)).map(([key,label])=>`<option value="${esc(key)}">${esc(label)}</option>`).join('')}</select></label>
-     <textarea name="value" aria-label="Fältvärde" rows="3" style="display:block;width:100%;box-sizing:border-box;margin:4px 0"></textarea>
-     <small data-wpi-edit-hint></small>
-     <div style="margin-top:4px"><button type="submit">Lägg in i WME</button></div>
-    </form>
+    ${editing?`<div style="margin-top:5px;font-size:10px;color:#59666e;line-height:1.4">Redigering: ändrade fält är blå. Bara de läggs in, och du sparar sedan i WME. ✎ vid ett AI-förslag fyller i fältet.<br>Öppettider: ${esc(WPI_EDIT_HINTS.hours)}. Services: ${esc(WPI_EDIT_HINTS.services)}.</div>
+    <datalist id="wpi-edit-categories">${(r.allowedCategories||[]).map(c=>`<option value="${esc(c)}">`).join('')}</datalist>`:''}
    </div>`;
  }
 
@@ -6814,6 +6870,71 @@ async function writeProposalToWme(key,options={}){
   return !proposalMatchesWme(r,key,proposal)&&!(key&&okForKey(r,key));
  }
 
+ // Redigering av hela WME-kolumnen (0.18.4). Utkastet hör till en plats och överlever att
+ // panelen ritas om, till exempel när ett AI-svar kommer in medan du skriver.
+ var wmeEdit=null;
+ const WPI_EDIT_ORDER=['name','category','street','houseNumber','city','description',
+  'locationInVenue','network','cost','accessType','website','phone','services','hours'];
+ const WPI_EDIT_LABELS={name:'Namn',category:'Kategori',street:'Gatunamn',houseNumber:'Husnummer',city:'Ort',
+  description:'Beskrivning',locationInVenue:'Location in venue',network:'Network',cost:'Kostnad',
+  accessType:'Access type',website:'Webbplats',phone:'Telefon',services:'Services',hours:'Öppettider'};
+ const WPI_EDIT_HINTS={
+  hours:'En rad per dagintervall, till exempel Mån–fre: 08:00–11:00, 12:00–17:00',
+  services:'WME:s tjänstenamn separerade med kommatecken',
+  category:'Ett kategorinamn från WME'
+ };
+ const wmeEditable=key=>WPI_EDIT_ORDER.includes(key);
+ function wmeEditActive(r=current){
+  return !!(wmeEdit&&r?.place&&wmeEdit.placeId===String(r.place.id));
+ }
+ function wmeEditValue(r,key){
+  return wmeEdit?.values&&Object.prototype.hasOwnProperty.call(wmeEdit.values,key)
+   ?String(wmeEdit.values[key]):String(currentComparableValue(r,key)??'');
+ }
+ function wmeEditChanged(r,key){
+  return !!wmeEdit?.values&&Object.prototype.hasOwnProperty.call(wmeEdit.values,key)&&
+   String(wmeEdit.values[key]).trim()!==String(currentComparableValue(r,key)??'').trim();
+ }
+ function wmeEditInput(r,key,label){
+  const value=wmeEditValue(r,key);
+  const changed=wmeEditChanged(r,key);
+  const hint=WPI_EDIT_HINTS[key]||'';
+  const common=`data-wpi-edit-field="${esc(key)}" aria-label="${esc(label)}"${hint?` title="${esc(hint)}"`:''} spellcheck="false" style="width:100%;box-sizing:border-box;font:inherit;font-size:11px;padding:2px 3px;border:1px solid ${changed?'#1467a8':'#b9c3c8'};border-radius:3px;background:${changed?'#eef5ff':'#fff'}"`;
+  if(['description','hours','services'].includes(key)){
+   const rows=Math.min(8,Math.max(key==='description'?3:2,value.split('\n').length));
+   return `<textarea rows="${rows}" ${common}>${esc(value)}</textarea>`;
+  }
+  return `<input type="text" value="${esc(value)}" ${common}${key==='category'?' list="wpi-edit-categories"':''}>`;
+ }
+ async function applyWmeEdit(){
+  if(!wmeEditActive())return;
+  const venueId=String(current.place.id);
+  const changes=WPI_EDIT_ORDER.filter(key=>wmeEditChanged(current,key))
+   .map(key=>[key,String(wmeEdit.values[key]).trim()]);
+  if(!changes.length){wmeEdit=null;paint();note('Inga ändringar att lägga in.');return;}
+  await runWmeWrite(async()=>{
+   const ok=[],failed=[];
+   for(const [key,value] of changes){
+    if(selectedVenueId()!==venueId||String(current?.place?.id||'')!==venueId){failed.push('platsen byttes');break;}
+    const label=WPI_EDIT_LABELS[key]||key;
+    note('Lägger in '+label+'…');
+    try{
+     if(await writeProposalToWme(key,{value,manual:true,silent:true,throwOnError:true})){
+      ok.push(label);
+      if(wmeEdit)delete wmeEdit.values[key];
+     }
+    }catch(e){failed.push(label+': '+String(e.message||e));}
+    await sleep(120);
+   }
+   wpiDiag('wme-edit-applied',{fields:changes.length,ok:ok.length,failed:failed.length});
+   if(!failed.length)wmeEdit=null;
+   paint();
+   note(failed.length
+    ?`${ok.length} fält inlagda. ${failed.length} misslyckades: ${failed.join(' | ')}. Rätta och klicka Lägg in i WME igen.`
+    :`${ok.length} fält inlagda. Kontrollera och tryck sedan WME:s Spara.`);
+  });
+ }
+
  async function runWmeWrite(action){
   if(writingToWme){note('En inläggning pågår redan.');return;}
   writingToWme=true;
@@ -6867,34 +6988,36 @@ async function writeProposalToWme(key,options={}){
  }
 
  output+='<small style="display:block;color:#64717a;margin-top:8px"></small>';
+ // Fältet du skriver i behåller fokus och markering när panelen ritas om (0.18.4).
+ const activeEdit=document.activeElement?.dataset?.wpiEditField&&content.contains(document.activeElement)
+  ?{key:document.activeElement.dataset.wpiEditField,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:null;
  content.innerHTML=output;
- const editForm=content.querySelector('[data-wpi-edit-form]');
- const editButton=content.querySelector('[data-wpi-edit]');
- if(editForm&&editButton){
-  const field=editForm.elements.namedItem('field');
-  const value=editForm.elements.namedItem('value');
-  const loadValue=()=>{
-   value.value=currentComparableValue(current,field.value);
-   editForm.querySelector('[data-wpi-edit-hint]').textContent={
-    hours:'En rad per dagintervall. Exempel Mån–fre: 08:00–11:00, 12:00–17:00',
-    services:'Ange WME:s tjänstenamn separerade med kommatecken.',
-    category:'Ange ett kategorinamn från WME.'
-   }[field.value]||'';
-  };
-  editButton.onclick=()=>{
-   editForm.hidden=!editForm.hidden;
-   if(!editForm.hidden){loadValue();value.focus();}
-  };
-  field.onchange=loadValue;
-  editForm.onsubmit=e=>{
-   e.preventDefault();
-   const key=field.value;
-   const text=value.value.trim();
-   if(!current||selectedVenueId()!==String(current.place.id))return;
-   if(text===String(currentComparableValue(current,key)).trim()){editForm.hidden=true;return;}
-   runWmeWrite(()=>writeProposalToWme(key,{value:text,manual:true,throwOnError:true}))
-    .catch(e=>note('Kunde inte lägga in: '+String(e.message||e)));
-  };
+ content.querySelector('[data-wpi-edit]')?.addEventListener('click',()=>{
+  if(!current)return;
+  wmeEdit={placeId:String(current.place.id),values:{}};
+  wpiDiag('wme-edit-opened',{});
+  paint();
+  content.querySelector('[data-wpi-edit-field]')?.focus();
+ });
+ content.querySelector('[data-wpi-edit-cancel]')?.addEventListener('click',()=>{
+  wmeEdit=null;
+  paint();
+  note('Redigeringen avbröts. Inget lades in.');
+ });
+ content.querySelector('[data-wpi-edit-apply]')?.addEventListener('click',()=>{
+  applyWmeEdit().catch(e=>note('Kunde inte lägga in: '+String(e.message||e)));
+ });
+ content.querySelectorAll('[data-wpi-edit-field]').forEach(input=>input.addEventListener('input',()=>{
+  if(!wmeEditActive())return;
+  const key=input.dataset.wpiEditField;
+  wmeEdit.values[key]=input.value;
+  const changed=wmeEditChanged(current,key);
+  input.style.borderColor=changed?'#1467a8':'#b9c3c8';
+  input.style.background=changed?'#eef5ff':'#fff';
+ }));
+ if(activeEdit){
+  const input=content.querySelector(`[data-wpi-edit-field="${activeEdit.key}"]`);
+  if(input){input.focus();try{input.setSelectionRange(activeEdit.start,activeEdit.end);}catch(_){}}
  }
  content.querySelectorAll('[data-wpi-apply-source]').forEach(button=>{
   button.onclick=()=>runWmeWrite(()=>applyAllProposals(button.dataset.wpiApplySource))
@@ -6927,6 +7050,17 @@ async function writeProposalToWme(key,options={}){
  content.querySelectorAll('[data-wpi-write]').forEach(b=>b.addEventListener('click',()=>{
   const source=b.dataset.wpiSource||current.activeAiSource||'active';
   const key=b.dataset.wpiWrite;
+  if(wmeEditActive()&&wmeEditable(key)){
+   const proposal=proposalFor(aiView(current,source),key);
+   if(!proposal?.text){note('Inget förslag att fylla i.');return;}
+   let text=String(proposal.text);
+   if(key==='hours'){try{const hours=parseHoursForWme(text);if(hours.length)text=formatWmeOpeningHours(hours);}catch(_){}}
+   wmeEdit.values[key]=text;
+   paint();
+   content.querySelector(`[data-wpi-edit-field="${key}"]`)?.focus();
+   note((WPI_EDIT_LABELS[key]||key)+' är ifyllt. Justera vid behov och klicka Lägg in i WME.');
+   return;
+  }
   runWmeWrite(async()=>{
    const view=aiView(current,source);
    const proposal=proposalFor(view,key);
@@ -8269,18 +8403,14 @@ async function writeProposalToWme(key,options={}){
    btn.onclick=async()=>{
     const id=String(btn.getAttribute('data-map-status-venue')||'');
     if(!id)return;
-
-    try{
-     if(startingMapReview)throw Error('Vänta tills startkön är klar.');
-     const geometry=btn.dataset.mapStatusOutside==='1'?(mapGptReviews.get(id)?.mapRow||mapGeminiReviews.get(id)?.mapRow)?.venue.geometry:null;
-     await selectVenueInWme(id,geometry);
-     closeMapStatusCategoryPopup();
-     setWpiCollapsed(false);
-     panel.style.zIndex='1000001';
-    }catch(e){
-     console.warn('[WPI] Kunde inte välja plats från statusöversikten',e);
-     mapGptMessage('Kunde inte öppna platsen: '+String(e.message||e));
+    const geometry=btn.dataset.mapStatusOutside==='1'?(mapGptReviews.get(id)?.mapRow||mapGeminiReviews.get(id)?.mapRow)?.venue.geometry:null;
+    // Startkön håller platserna valda medan den läser in dem (0.18.4). Platsen väljs
+    // då direkt efter inläsningen, i stället för beskedet "Vänta tills startkön är klar".
+    if(startingMapReview){
+     deferMapSelection(id,geometry,String(btn.firstChild?.textContent||'').trim());
+     return;
     }
+    await openMapStatusVenue(id,geometry);
    };
   });
  }
@@ -8327,18 +8457,20 @@ async function writeProposalToWme(key,options={}){
   if(!same){el('source-hint').value='';el('source-text').value='';}
   const previousGptResult=chatgptResults.get(id);
   const previousGeminiResult=geminiResults.get(id);
+  const previousManualResult=manualResults.get(id);
   const rememberedResults={
    ...(previousGptResult?{chatgpt:previousGptResult}:{}),
-   ...(previousGeminiResult?{gemini:previousGeminiResult}:{})
+   ...(previousGeminiResult?{gemini:previousGeminiResult}:{}),
+   ...(previousManualResult?{manual:previousManualResult}:{})
   };
   current={
    exportedAt:new Date().toISOString(),
    place,address,
    audit:audit(place,address,look),
    allowedCategories:[...look.values()].filter(Boolean).sort((a,b)=>String(a).localeCompare(String(b),'sv')),
-   ai:same?current.ai:previousGptResult||previousGeminiResult||null,
+   ai:same?current.ai:previousGptResult||previousGeminiResult||previousManualResult||null,
    aiResults:same?current.aiResults:rememberedResults,
-   activeAiSource:same?current.activeAiSource:previousGptResult?'chatgpt':previousGeminiResult?'gemini':null
+   activeAiSource:same?current.activeAiSource:previousGptResult?'chatgpt':previousGeminiResult?'gemini':previousManualResult?'manual':null
   };
   current.googlePlace='';
   current.googlePlaceState='fel';
@@ -8479,6 +8611,8 @@ async function writeProposalToWme(key,options={}){
  const mapGptReviews=new Map();
  const mapGeminiReviews=new Map();
  const geminiResults=new Map();
+ // Manuell import (JSON eller tolkad fritext) per plats, så att kolumnen finns kvar vid platsbyte (0.18.4).
+ const manualResults=new Map();
  const initialMapMode=GM_getValue('wpi-map-review-mode','gpt');
  let mapReviewMode=['gpt','gemini','both'].includes(initialMapMode)?initialMapMode:'gpt';
  let startingMapReview=false;
@@ -8486,6 +8620,33 @@ async function writeProposalToWme(key,options={}){
  const mapStartQueue=[];
  let mapStartCurrent=null,mapStartRun=null;
  const mapStartItems=()=>[...(mapStartCurrent?[mapStartCurrent]:[]),...mapStartQueue];
+ // En plats som användaren valt medan startkön läser in platser (0.18.4). Senaste valet gäller.
+ let mapPendingSelection=null;
+ async function openMapStatusVenue(id,geometry){
+  try{
+   await selectVenueInWme(id,geometry);
+   closeMapStatusCategoryPopup();
+   setWpiCollapsed(false);
+   panel.style.zIndex='1000001';
+  }catch(e){
+   console.warn('[WPI] Kunde inte välja plats från statusöversikten',e);
+   mapGptMessage('Kunde inte öppna platsen: '+String(e.message||e));
+  }
+ }
+ function deferMapSelection(id,geometry,name=''){
+  mapPendingSelection={id:String(id),geometry:geometry||null,at:Date.now()};
+  wpiDiag('map-select-deferred',{queue:mapStartItems().length});
+  mapGptMessage((name||'Platsen')+' väljs så snart startkön har läst in platserna.');
+ }
+ async function openDeferredMapSelection(){
+  const pending=mapPendingSelection;
+  mapPendingSelection=null;
+  if(!pending)return false;
+  wpiDiag('map-select-resumed',{waitMs:Date.now()-pending.at});
+  mapGptMessage('');
+  await openMapStatusVenue(pending.id,pending.geometry);
+  return true;
+ }
  const mapStartUses=(item,provider)=>!provider||(provider==='GPT'?item.mode!=='gemini':item.mode!=='gpt');
 
  const chatgptIsActive=job=>job?.state==='running'||job?.state==='waiting';
@@ -8658,7 +8819,19 @@ async function writeProposalToWme(key,options={}){
   wpiDiag('map-start-queued',{queue:mapStartItems().length});
   updateMapGptStatus();
   updateMapGeminiStatus();
-  if(!mapStartRun)mapStartRun=runMapStartQueue().finally(()=>{mapStartRun=null;});
+  return ensureMapStartRun();
+ }
+ // En körning = kön plus valet efteråt. Start-klick under valet hamnar i kön och får en ny
+ // körning direkt efteråt, så att två körningar aldrig väljer platser samtidigt.
+ function ensureMapStartRun(){
+  if(mapStartRun)return mapStartRun;
+  mapStartRun=(async()=>{
+   await runMapStartQueue();
+   await afterMapStartQueue();
+  })().finally(()=>{
+   mapStartRun=null;
+   if(mapStartQueue.length)ensureMapStartRun();
+  });
   return mapStartRun;
  }
  async function runMapStartQueue(){
@@ -8676,15 +8849,24 @@ async function writeProposalToWme(key,options={}){
    updateMapGeminiStatus();
   }
  }
+ // Efter kön (0.18.4): frågorna byggdes utan att panelen ritades om. Antingen väljs platsen
+ // som användaren klickade på under tiden, eller så visas den senast inlästa platsen.
+ async function afterMapStartQueue(){
+  if(mapStartQueue.length)return;
+  if(!await openDeferredMapSelection().catch(()=>false)){
+   try{paint();buttonState();}catch(_){}
+  }
+ }
  async function startQueuedMapReview({id,mode,queuedAt}){
   if(Date.now()-queuedAt>1000)wpiDiag('map-start-dequeued',{waitMs:Date.now()-queuedAt});
+  const startedAt=Date.now();
   await selectVenueInWme(id);
   // WME läser in den kopplade Google-platsens text en stund efter att platsen valts.
   // Utan väntan kom raden inte med i någon fråga när fem platser startades från kartan.
   const googleWaitStarted=Date.now();
-  let googleState='';
+  let googleState='',context=null;
   while(true){
-   try{googleState=freshAiContextFromSelection().googlePlaceState;}catch(_){break;}
+   try{context=freshAiContextFromSelection();googleState=context.googlePlaceState;}catch(_){context=null;break;}
    if(googleState!=='ej-laddad'||Date.now()-googleWaitStarted>=5000)break;
    await sleep(250);
   }
@@ -8693,13 +8875,17 @@ async function writeProposalToWme(key,options={}){
   if(blocked){mapGptMessage(blocked);return;}
   // Tiden i kartans tabell räknas från klicket på Start, inklusive tiden i startkön.
   const mapStartedAt=queuedAt;
+  // Läs in först (0.18.4): båda frågorna byggs av samma inlästa plats, utan att panelen ritas
+  // om två gånger. Före 0.18.4 läste varje start in platsen på nytt och ritade om panelen.
+  const prepared=context&&String(context.place?.id)===id?context:null;
   // Gemini startas först. När GPT-fliken får öppnas styrs av GPT-startläget (geminiChatBusy).
   let gemini=null;
   if(mode!=='gpt'){
-   try{gemini=await startGeminiReview(false,id,mapStartedAt);}
+   try{gemini=await startGeminiReview(false,id,mapStartedAt,prepared);}
    catch(e){note('Kunde inte starta Gemini: '+String(e.message||e));}
   }
-  const gpt=mode==='gemini'?null:startChatgptReview(id,true,mapStartedAt);
+  const gpt=mode==='gemini'?null:startChatgptReview(id,true,mapStartedAt,prepared);
+  wpiDiag('map-start-read',{readMs:Date.now()-startedAt,prepared:!!prepared,google:googleState});
   const started=[gpt&&'GPT',gemini&&'Gemini'].filter(Boolean);
   if(started.length===1&&mode==='both')mapGptMessage((gpt?'Gemini':'GPT')+' kunde inte starta.');
   else if(started.length)mapGptMessage('');
@@ -8725,6 +8911,12 @@ async function writeProposalToWme(key,options={}){
  gptPlaceSelect.onchange=async()=>{
   const id=gptPlaceSelect.value;
   if(!id){showChatgptPlaces();return;}
+  if(startingMapReview){
+   deferMapSelection(id,null,gptPlaceSelect.selectedOptions?.[0]?.textContent||'');
+   note('Platsen väljs så snart startkön har läst in platserna.');
+   showChatgptPlaces();
+   return;
+  }
   switchingGptPlace=true;
   buttonState();
   try{await selectVenueInWme(id);}
@@ -8800,20 +8992,25 @@ async function writeProposalToWme(key,options={}){
  };
 
  el('chatgpt-top').onclick=()=>startChatgptReview();
- function startChatgptReview(expectedPlaceId,fromMap=false,mapStartedAt){
-  if(startingMapReview&&!expectedPlaceId)return;
+ function startChatgptReview(expectedPlaceId,fromMap=false,mapStartedAt,prepared=null,options={}){
+  const pastedText=String(options.pastedText||'').trim();
+  const purpose=pastedText?'pasted-text':'review';
+  if(startingMapReview&&!expectedPlaceId){if(pastedText)note('Vänta tills startkön är klar.');return;}
   const startedAt=Date.now();
   wpiUnlockAudio();
   let review;
   try{
-   const aiContext=freshAiContextFromSelection();
+   const aiContext=prepared||freshAiContextFromSelection();
    const placeId=String(aiContext.place.id);
    if(expectedPlaceId&&placeId!==expectedPlaceId)throw Error('WME har bytt plats. Starta granskningen igen från listan.');
-   const previousMapReview=mapGptReviews.get(placeId);
-   const previousReady=[...chatgptReviews.values()].find(job=>job.placeId===placeId&&job.state==='ready');
-   if([...chatgptReviews.values()].some(job=>job.placeId===placeId&&chatgptIsActive(job))||
-      (!fromMap&&(previousReady||mapReviewNeedsAttention(previousMapReview)))){
-    note('Det finns redan en GPT-granskning för den här platsen.');
+   if(prepared&&selectedVenueId()!==placeId)throw Error('WME har bytt plats. Starta granskningen igen från listan.');
+   const previousMapReview=pastedText?null:mapGptReviews.get(placeId);
+   // Tolkning av inklistrad text och vanlig granskning räknas var för sig (0.18.4).
+   const samePurpose=job=>(job.purpose||'review')===purpose;
+   const previousReady=[...chatgptReviews.values()].find(job=>job.placeId===placeId&&job.state==='ready'&&samePurpose(job));
+   if([...chatgptReviews.values()].some(job=>job.placeId===placeId&&chatgptIsActive(job)&&samePurpose(job))||
+      (!fromMap&&!pastedText&&(previousReady||mapReviewNeedsAttention(previousMapReview)))){
+    note(pastedText?'ChatGPT tolkar redan text för den här platsen.':'Det finns redan en GPT-granskning för den här platsen.');
     return;
    }
    const occupied=new Set([...chatgptReviews.values()].filter(chatgptIsActive).map(job=>job.lane));
@@ -8823,20 +9020,22 @@ async function writeProposalToWme(key,options={}){
     note(`Alla ${CHATGPT_MAX_CONCURRENT} GPT-granskningar pågår. Starta nästa när en är klar.`);
     return;
    }
-   paint();
+   if(!prepared)paint();
    const chargingData=isChargingStation(aiContext)?currentChargingData():null;
    const wmeValues=snapshotWmeValues(aiContext,chargingData);
-   const basePrompt=aiPrompt(aiContext,sourceHintValue(),chargingData,true);
+   const basePrompt=pastedText?pastedTextPrompt(aiContext,pastedText):aiPrompt(aiContext,sourceHintValue(),chargingData,true);
    const token=crypto.randomUUID?.()||(Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
    const conversationMarker='WPI-JOB-'+token;
-   const prompt='Granska endast platsen i denna fråga. Använd källor för denna plats och bortse från tidigare platsuppgifter.\n\n'+
+   const prompt=(pastedText?'Tolka endast texten i denna fråga och bortse från tidigare platsuppgifter.\n\n':
+    'Granska endast platsen i denna fråga. Använd källor för denna plats och bortse från tidigare platsuppgifter.\n\n')+
     basePrompt+'\n\nIntern körningsreferens (utelämna från svaret): '+conversationMarker;
    const temporary=temporaryChatsEnabled();
    const conversationPath=temporary?'':lane.path;
    const reuse=!temporary&&!!(conversationPath&&lane.tab&&!lane.tab.closed&&lane.owner);
    const createdAt=Date.now();
    review={token,lane,placeId,placeName:String(aiContext.place.name||placeId),wmeValues,temporary,
-    createdAt,startedAt,mapStartedAt,state:'running',launches:0,launchedAt:createdAt,workerOwner:reuse?lane.owner:''};
+    createdAt,startedAt,mapStartedAt,state:'running',launches:0,launchedAt:createdAt,workerOwner:reuse?lane.owner:'',
+    ...(pastedText?{purpose,target:'manual'}:{})};
    if(fromMap){
     const place=aiContext.place;
     review.mapRow={
@@ -8845,11 +9044,12 @@ async function writeProposalToWme(key,options={}){
     };
    }
    chatgptReviews.set(token,review);
-   mapGptReviews.set(placeId,review);
+   if(!pastedText)mapGptReviews.set(placeId,review);
    saveChatgptReview(review);
    watchChatgptJob(review);
    // Plats-ID och WME-namn gör att loggen kan kopplas till rätt plats vid analys.
-   wpiDiag('request-created',{placeId,place:review.placeName.slice(0,80),googlePlace:aiContext.googlePlaceState||'',promptChars:prompt.length,foreground:false,reuse},token);
+   wpiDiag('request-created',{placeId,place:review.placeName.slice(0,80),googlePlace:aiContext.googlePlaceState||'',promptChars:prompt.length,foreground:false,reuse,
+    ...(pastedText?{purpose}:{})},token);
    GM_setValue(wpiChatgptJobKey(lane.id),{token,prompt,placeId,conversationMarker,createdAt,temporary,
     conversationPath,workerOwner:review.workerOwner});
    // Frågan är sparad, men fliken öppnas först när inget Gemini-jobb arbetar.
@@ -8861,14 +9061,14 @@ async function writeProposalToWme(key,options={}){
    }
    if(reuse||held||launchChatgptWorker(review,'granskning i bakgrunden')){
     if(previousReady)finishChatgptReview(previousReady,'cancelled');
-    note(held?'GPT startar när Gemini är klar.':'ChatGPT arbetar i bakgrunden.');
+    note(pastedText?(held?'ChatGPT tolkar texten när Gemini är klar.':'ChatGPT tolkar den inklistrade texten…'):held?'GPT startar när Gemini är klar.':'ChatGPT arbetar i bakgrunden.');
     showChatgptReviews();
     showChatgptPlaces();
     if(fromMap&&document.getElementById('wpi-map-status-overlay'))renderMapStatus();
     else updateMapGptStatus();
     return review;
    }
-   if(previousReady&&previousMapReview)mapGptReviews.set(placeId,previousMapReview);
+   if(previousReady&&previousMapReview&&!pastedText)mapGptReviews.set(placeId,previousMapReview);
    finishChatgptReview(review,'error');
   }catch(e){
    if(review)finishChatgptReview(review,'error');
@@ -8930,9 +9130,14 @@ async function writeProposalToWme(key,options={}){
  let preparingGemini=false;
  // queueing: platsen läggs bara i kartans startkö. Att Gemini just förbereder en annan
  // plats spärrar inte, eftersom kön startar platserna en i taget.
- function geminiStartBlock(placeId,fromMap=false,queueing=false){
+ function geminiStartBlock(placeId,fromMap=false,queueing=false,purpose='review'){
   if(preparingGemini&&!queueing)return 'Gemini förbereder en granskning';
-  if([...geminiReviews.values()].some(job=>job.placeId===placeId&&(job.state==='running'||!fromMap))){
+  // Tolkning av inklistrad text och vanlig granskning stoppar inte varandra (0.18.4).
+  const samePurpose=job=>(job.purpose||'review')===purpose;
+  if(purpose==='pasted-text'&&[...geminiReviews.values()].some(job=>job.placeId===placeId&&samePurpose(job)&&job.state==='running')){
+   return 'Gemini tolkar redan text för platsen';
+  }
+  if(purpose!=='pasted-text'&&[...geminiReviews.values()].some(job=>job.placeId===placeId&&samePurpose(job)&&(job.state==='running'||!fromMap))){
    return 'Gemini arbetar eller har ett svar att öppna för platsen';
   }
   if([...geminiReviews.values()].filter(job=>job.state==='running').length>=GEMINI_MAX_CONCURRENT)return `Alla ${GEMINI_MAX_CONCURRENT} Gemini-granskningar pågår`;
@@ -9103,22 +9308,24 @@ async function writeProposalToWme(key,options={}){
   if(strict)throw Error(WPI_SOURCE_HINT_MESSAGE);
   return raw;
  }
- async function startGeminiReview(legacy,expectedPlaceId='',mapStartedAt){
+ async function startGeminiReview(legacy,expectedPlaceId='',mapStartedAt,prepared=null,options={}){
   // Den äldre frågan (direktanrop utan bekräftad tillfällig chatt) togs bort i 0.17.31.
   if(legacy)throw Error('Gemini: äldre fråga finns inte längre.');
-  if(startingMapReview&&!expectedPlaceId)return;
-  const blocked=geminiStartBlock(expectedPlaceId||selectedVenueId(),!!expectedPlaceId);
+  if(startingMapReview&&!expectedPlaceId){if(options.pastedText)note('Vänta tills startkön är klar.');return;}
+  const pastedText=String(options.pastedText||'').trim();
+  const purpose=pastedText?'pasted-text':'review';
+  const blocked=geminiStartBlock(expectedPlaceId||selectedVenueId(),!!expectedPlaceId,false,purpose);
   if(blocked){note(blocked);return;}
   preparingGemini=true;
   const startedAt=Date.now();
   wpiUnlockAudio();
   let token;
   try{
-   const aiContext=freshAiContextFromSelection();
+   const aiContext=prepared||freshAiContextFromSelection();
    if(expectedPlaceId&&String(aiContext.place.id)!==expectedPlaceId)throw Error('WME har bytt plats. Starta igen från listan.');
-   paint();
-   const hint=sourceHintValue(true);
-   const sourceText=legacy?'':el('source-text').value.trim().slice(0,14000);
+   if(!prepared)paint();
+   const hint=pastedText?'':sourceHintValue(true);
+   const sourceText=legacy||pastedText?'':el('source-text').value.trim().slice(0,14000);
    if(sourceText&&!/^https:\/\//i.test(hint))throw Error('Ange HTTPS-adressen som den inklistrade källtexten kommer från.');
    const chargingData=isChargingStation(aiContext)?currentChargingData():null;
    const wmeValues=snapshotWmeValues(aiContext,chargingData);
@@ -9129,14 +9336,16 @@ async function writeProposalToWme(key,options={}){
     city:currentAddressText('city',aiContext,false)
    };
    // one = en fråga (standard), two = faktasökning + följdfråga, two-0179 = 0.17.9:s frågor och startgräns.
-   const flow=legacy?'legacy':geminiFlow();
+   // Inklistrad text tolkas alltid med en fråga (0.18.4).
+   const flow=legacy?'legacy':pastedText?'one':geminiFlow();
    const prompt=legacy
     ?aiPrompt(aiContext,hint,chargingData,false,{legacyServices:true})
+    :pastedText?pastedTextPrompt(aiContext,pastedText)
     :geminiDirectPrompt(aiContext,hint,chargingData,flow==='one'?{mode:'single',searchPlace}:{});
    const followupPrompt=flow==='two'?geminiDirectPrompt(aiContext,hint,chargingData,{mode:'followup'}):'';
-   const retryPrompt=legacy?'':aiPrompt(aiContext,hint,chargingData);
+   const retryPrompt=legacy?'':pastedText?prompt:aiPrompt(aiContext,hint,chargingData);
    const discoveryPrompt=legacy||flow==='one'?'':geminiDiscoveryPrompt(aiContext,hint,searchPlace);
-   const providerHouseNumber=!legacy&&!hint&&!searchPlace.houseNumber
+   const providerHouseNumber=!legacy&&!hint&&!pastedText&&!searchPlace.houseNumber
     ?geminiProviderHouseNumber(aiContext.place,searchPlace.street):'';
    const existingWebsite=safeUrl(aiContext.place.url);
    const chatgptSourceUrl='';
@@ -9147,10 +9356,10 @@ async function writeProposalToWme(key,options={}){
    token=crypto.randomUUID().replaceAll('-','');
    const placeId=String(aiContext.place.id);
 
-   startReviewTimer(legacy?'Gemini äldre fråga':'Gemini',token,startedAt);
+   startReviewTimer(legacy?'Gemini äldre fråga':pastedText?'Gemini tolkar text':'Gemini',token,startedAt);
    const transport=legacy?'gemini-web-streamgenerate':'gemini-web-chat';
    wpiDiag('gemini-request-created',{placeId,place:String(aiContext.place.name||placeId).slice(0,80),googlePlace:aiContext.googlePlaceState||'',
-    sourceSearch:!!sourcePrompt,sourceHint:!!hint,legacy,transport,flow},token);
+    sourceSearch:!!sourcePrompt,sourceHint:!!hint,legacy,transport,flow,...(pastedText?{purpose,chars:pastedText.length}:{})},token);
    let sourceEvidence;
    if(hint&&!legacy){
     const sourceUrl=new URL(hint);
@@ -9174,14 +9383,15 @@ async function writeProposalToWme(key,options={}){
    const base='wpi-gemini-'+token;
    const temporary=temporaryChatsEnabled();
    GM_setValue(base+'-job',{
-    token,prompt,discoveryPrompt,followupPrompt,retryPrompt,sourcePrompt,sourceHint:hint,sourceEvidence,storeAddress,chatgptSourceUrl,sourceTextPasted:!!sourceText,transport,temporary,flow,
+    token,prompt,discoveryPrompt,followupPrompt,retryPrompt,sourcePrompt,sourceHint:hint,sourceEvidence,storeAddress,chatgptSourceUrl,sourceTextPasted:!!sourceText,transport,temporary,flow,purpose,
     searchName:String(aiContext.place.name||''),searchCity:String(searchPlace.city||''),
     ...geminiManualHouseNumberEvidence(sourceText,searchPlace,sourceEvidence?.[0]?.url),
     existingSourceUrl:storeAddress?existingWebsite?.href||'':'',placeId
    });
    const {place}=aiContext;
-   const previousReady=[...geminiReviews.values()].find(job=>job.placeId===placeId&&job.state==='ready');
-   const review={token,placeId,placeName:String(place.name||placeId),wmeValues,temporary,transport,flow,queued:!legacy,createdAt:Date.now(),mapStartedAt,state:'running'};
+   const previousReady=[...geminiReviews.values()].find(job=>job.placeId===placeId&&job.state==='ready'&&(job.purpose||'review')===purpose);
+   const review={token,placeId,placeName:String(place.name||placeId),wmeValues,temporary,transport,flow,queued:!legacy,createdAt:Date.now(),mapStartedAt,state:'running',
+    ...(pastedText?{purpose,target:'manual',pastedText}:{})};
    if(expectedPlaceId)review.mapRow={
     venue:{id:placeId,name:review.placeName,geometry:place.geometry,modificationData:place.modificationData},
     status:mapStatusForVenue(place)
@@ -9189,7 +9399,7 @@ async function writeProposalToWme(key,options={}){
    geminiReviews.set(token,review);
    saveGeminiReview(review);
    rememberGeminiReviews();
-   mapGeminiReviews.set(placeId,review);
+   if(!pastedText)mapGeminiReviews.set(placeId,review);
    watchGeminiReview(review);
    if(legacy)openGeminiReviewTab(review);
    else launchNextGeminiReview();
@@ -9197,7 +9407,7 @@ async function writeProposalToWme(key,options={}){
    if(previousReady)clearGeminiReview(previousReady.token,'cancelled');
    refreshGeminiMap(review);
    if(review.queued)wpiDiag('gemini-queued',{},token);
-   note(review.queued?'Gemini står i kö för '+review.placeName+'.':legacy?'Gemini kör den äldre frågan i ett direktanrop.':'Gemini granskar platsen i den vanliga webbchatten.');
+   note(pastedText?'Gemini tolkar den inklistrade texten…':review.queued?'Gemini står i kö för '+review.placeName+'.':legacy?'Gemini kör den äldre frågan i ett direktanrop.':'Gemini granskar platsen i den vanliga webbchatten.');
    return review;
   }catch(e){
    if(token){
@@ -9273,18 +9483,19 @@ async function writeProposalToWme(key,options={}){
    if(!selected||writingToWme)return;
    try{
     const beforeImport=snapshotWmeValues(current,null);
-    importAiResultObject(review.result,'chatgpt');
+    const target=review.target||'chatgpt';
+    importAiResultObject(review.result,target);
     review.saveCandidates=Object.entries(beforeImport).flatMap(([field,before])=>{
      const key=fieldKey(field);
      if(!key)return [];
      const proposal=proposalFor(current,key);
      return proposal?[{key,before,proposal:proposal.text}]:[];
     });
-    chatgptResults.set(review.placeId,current.ai);
+    (target==='manual'?manualResults:chatgptResults).set(review.placeId,current.ai);
     el('manual-import').open=false;
-    wpiDiag('import-completed',wpiAnswerStats(review.result),token);
+    wpiDiag('import-completed',{...(review.purpose?{purpose:review.purpose}:{}),...wpiAnswerStats(review.result)},token);
     finishChatgptReview(review,'done');
-    note('ChatGPT-svaret för '+review.placeName+' importerades.');
+    note(target==='manual'?'Den inklistrade texten är tolkad. Förslagen visas i kolumnen Manuell.':'ChatGPT-svaret för '+review.placeName+' importerades.');
    }catch(e){
     review.message='ChatGPT-svaret kunde inte importeras. '+String(e.message||e);
     wpiDiag('import-failed',{phase:'import',errorName:String(e?.name||'Error')},token);
@@ -9400,7 +9611,7 @@ async function writeProposalToWme(key,options={}){
    if(!lane||!data.token)continue;
    const review={...data,lane};
    chatgptReviews.set(review.token,review);
-   mapGptReviews.set(review.placeId,review);
+   if(review.purpose!=='pasted-text')mapGptReviews.set(review.placeId,review);
    if(review.state!=='ready')watchChatgptJob(review);
   }
  }catch(_){}
@@ -9469,6 +9680,18 @@ async function writeProposalToWme(key,options={}){
    review.message=message;
    review.finishedAt??=Date.now();
    refreshGeminiMap(review);
+  }
+  // Inklistrad text: har Gemini nått sin gräns tolkar ChatGPT texten i stället (0.18.4).
+  if(state==='error'&&review?.purpose==='pasted-text'&&review.pastedText&&String(message).includes(WPI_GEMINI_LIMIT_MESSAGE)){
+   setTimeout(()=>{
+    if(selectedVenueId()!==review.placeId||String(current?.place?.id||'')!==review.placeId){
+     note('Gemini har nått sin användningsgräns. Välj '+review.placeName+' och importera texten igen, så tolkar ChatGPT den.');
+     return;
+    }
+    wpiDiag('pasted-text-fallback-gpt',{},review.token);
+    if(startChatgptReview(undefined,false,undefined,null,{pastedText:review.pastedText}))
+     note('Gemini har nått sin användningsgräns. ChatGPT tolkar texten i stället…');
+   },0);
   }
  }
 
@@ -9658,11 +9881,13 @@ async function writeProposalToWme(key,options={}){
    if(!active.wmeValues||norm(active.wmeValues.Husnummer)===norm(houseNumber)){
     applyGeminiBaseHouseNumber(verified,answer,houseNumber);
    }
-   importAiResultObject(verified,'gemini',{sourceFetchFailed:!!answer.sourceFailure});
-   geminiResults.set(active.placeId,current.ai);
+   const target=active.target||'gemini';
+   importAiResultObject(verified,target,{sourceFetchFailed:!!answer.sourceFailure});
+   (target==='manual'?manualResults:geminiResults).set(active.placeId,current.ai);
    wpiDiag('gemini-import-completed',{sourceFetchFailed:!!answer.sourceFailure,noSources:!!answer.noSources,
-    ...wpiAnswerStats(verified)},active.token);
-   note(answer.sourceFailure?'Gemini: '+answer.sourceFailure+' Kontrollera platsens källa innan du lägger in förslagen.':
+    ...(active.purpose?{purpose:active.purpose}:{}),...wpiAnswerStats(verified)},active.token);
+   note(target==='manual'?'Den inklistrade texten är tolkad. Förslagen visas i kolumnen Manuell.':
+    answer.sourceFailure?'Gemini: '+answer.sourceFailure+' Kontrollera platsens källa innan du lägger in förslagen.':
     answer.noSources?'Gemini: '+WPI_GEMINI_NO_SOURCES_MESSAGE:'Gemini-svaret importerades.');
    clearGeminiReview(active.token);
   }catch(e){
@@ -9732,7 +9957,7 @@ async function writeProposalToWme(key,options={}){
    const active=GM_getValue('wpi-gemini-'+token+'-active',null);
    if(active?.token!==token)continue;
    geminiReviews.set(token,active);
-   mapGeminiReviews.set(active.placeId,active);
+   if(active.purpose!=='pasted-text')mapGeminiReviews.set(active.placeId,active);
    watchGeminiReview(active);
   }
  }catch(_){}
@@ -9767,6 +9992,7 @@ async function writeProposalToWme(key,options={}){
 
     const result=parseAi(raw,current.place.id,snapshotWmeValues(current,isChargingStation(current)?currentChargingData():null));
     importAiResultObject(result,'manual');
+    manualResults.set(String(current.place.id),current.ai);
 
     const manualBox=el('manual-import');
     if(manualBox)manualBox.open=false;
@@ -9797,7 +10023,9 @@ async function writeProposalToWme(key,options={}){
    ta.value=raw;
    ta.dispatchEvent(new Event('input',{bubbles:true}));
 
-   note('AI-svar inklistrat från urklipp. Importerar automatiskt…');
+   note(looksLikeWpiJson(raw)?'AI-svar inklistrat från urklipp. Importerar automatiskt…':
+    'Texten är inklistrad. Klicka Importera så tolkar Gemini den.');
+   if(!looksLikeWpiJson(raw)){const box=el('manual-import');if(box)box.open=true;}
   }catch(e){
    const box=el('manual-import');
    if(box){box.open=true;el('advanced').open=true;}
@@ -9805,17 +10033,45 @@ async function writeProposalToWme(key,options={}){
   }
  };
 
+ // Manuell import (0.18.4): WPI-JSON importeras direkt. Annan text tolkas av Gemini, eller av
+ // ChatGPT om Gemini nyligen nått sin användningsgräns, utan webbsökning.
+ const looksLikeWpiJson=raw=>{
+  const text=normalizeAiPaste(String(raw||'')).trim();
+  return /^```/.test(text)||text.startsWith('{')||/"schemaVersion"\s*:/.test(text);
+ };
+ async function startPastedTextReview(raw){
+  if(!current)return null;
+  const text=String(raw||'').trim();
+  if(text.length<3){note('Klistra in text om platsen först.');return null;}
+  if(text.length>WPI_PASTED_TEXT_MAX)note('Texten är lång. WPI skickar de första '+WPI_PASTED_TEXT_MAX+' tecknen.');
+  const limit=GM_getValue(WPI_GEMINI_LIMIT_KEY,null);
+  const useGpt=!!limit&&Date.now()-Number(limit.at)<3*3600*1000;
+  wpiDiag('pasted-text-start',{chars:text.length,provider:useGpt?'GPT':'Gemini'});
+  const review=useGpt
+   ?startChatgptReview(undefined,false,undefined,null,{pastedText:text})
+   :await startGeminiReview(false,'',undefined,null,{pastedText:text});
+  if(review){
+   const box=el('manual-import'); if(box)box.open=false;
+   if(useGpt)note('Gemini har nyligen nått sin användningsgräns. ChatGPT tolkar den inklistrade texten…');
+  }
+  return review||null;
+ }
  el('import').onclick=()=>{if(!current)return;try{
   const raw=el('ai-input').value;
+  if(!looksLikeWpiJson(raw)){
+   startPastedTextReview(raw).catch(e=>note('Kunde inte tolka texten: '+String(e.message||e)));
+   return;
+  }
   const normalized=normalizeAiPaste(raw);
   const result=parseAi(raw,current.place.id,snapshotWmeValues(current,isChargingStation(current)?currentChargingData():null));
   importAiResultObject(result,'manual');
+  manualResults.set(String(current.place.id),current.ai);
   const manualBox=el('manual-import'); if(manualBox)manualBox.open=false;
   note(raw.trim()!==normalized.trim()
    ?'AI-rapport importerad efter automatisk reparering av kopieringsformat. Verifiera källorna innan du redigerar i WME.'
    :'AI-rapport importerad. Verifiera källorna innan du redigerar i WME.');
  }catch(e){note('Importfel: '+String(e.message||e));}};
- el('clear').onclick=()=>{el('ai-input').value='';if(current){chatgptResults.delete(String(current.place.id));geminiResults.delete(String(current.place.id));if(mapGeminiReviews.get(String(current.place.id))?.state==='done')mapGeminiReviews.delete(String(current.place.id));if(mapGptReviews.get(String(current.place.id))?.state==='done')mapGptReviews.delete(String(current.place.id));if(document.getElementById('wpi-map-status-overlay'))renderMapStatus();current.ai=null;current.aiResults={};current.activeAiSource=null;paint();}buttonState();note('AI-svaren rensade.');};
+ el('clear').onclick=()=>{el('ai-input').value='';if(current){chatgptResults.delete(String(current.place.id));geminiResults.delete(String(current.place.id));manualResults.delete(String(current.place.id));if(mapGeminiReviews.get(String(current.place.id))?.state==='done')mapGeminiReviews.delete(String(current.place.id));if(mapGptReviews.get(String(current.place.id))?.state==='done')mapGptReviews.delete(String(current.place.id));if(document.getElementById('wpi-map-status-overlay'))renderMapStatus();current.ai=null;current.aiResults={};current.activeAiSource=null;paint();}buttonState();note('AI-svaren rensade.');};
  panel.querySelectorAll('input[name="wpi-move-mode"]').forEach(input=>input.addEventListener('change',()=>{
   const addressMode=panel.querySelector('input[name="wpi-move-mode"]:checked')?.value==='address';
   el('move-coordinate-fields').hidden=addressMode;

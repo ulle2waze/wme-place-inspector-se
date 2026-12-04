@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.3 · uppdaterad 2026-12-04 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.4 · uppdaterad 2026-12-04 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.3 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.4 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -54,7 +54,7 @@ Under rubriken visar panelen den markerade platsen och, efter en granskning, jä
 Längre ner finns delar som du sällan behöver:
 
 - **Granska med AI** använder en egen AI-server. Den kräver en serveradress och behövs inte för granskning med ChatGPT och Gemini. Här finns också fältet **Officiell butikssida**, där du kan klistra in platsens egen webbsida som stöd för Gemini.
-- **Manuell AI-import** låter dig kopiera frågan, ställa den själv i valfri AI-tjänst och klistra in svaret.
+- **Manuell import** låter dig kopiera frågan, ställa den själv i valfri AI-tjänst och klistra in svaret. Du kan också klistra in annan text om platsen, till exempel svaret från en annan AI-tjänst, text från en webbsida eller egna anteckningar. Gemini tolkar då texten utan webbsökning, och förslagen visas i kolumnen Manuell.
 - **Avancerat och felsökning** innehåller **Flytta plats** (skapar en osparad kopia på ny plats, den gamla ändras inte), export av rapport och JSON samt **Diagnostik**.
 
 Raden längst ner påminner om grundregeln: *ändrar endast lokalt i WME · du sparar själv*. Här visas också status och pågående granskningar.
@@ -95,7 +95,7 @@ Raden direkt ovanför tabellen förklarar färgerna med samma rutor som i tabell
 
 1. Välj **Granska med:** GPT, Gemini eller Båda.
 2. Klicka **Start** på alla platser du vill granska, direkt efter varandra. Varje klick läggs i en kö och rutorna blir blå med en gång.
-3. WPI startar platserna en i taget och sköter väntetiderna själv.
+3. WPI startar platserna en i taget och sköter väntetiderna själv. Klickar du på en plats i listan medan kön arbetar väljs den när kön har läst in platserna. Du behöver inte klicka igen.
 
 En plats med ett AI-svar som du inte har följt upp ligger kvar i listan även när du flyttat kartan, markerad *utanför kartvyn*.
 
@@ -115,6 +115,8 @@ En plats med ett AI-svar som du inte har följt upp ligger kvar i listan även n
 ## Jämförelsetabellen
 
 Tabellen visar WME:s värde och AI:ns förslag fält för fält, med ChatGPT och Gemini bredvid varandra. Kolumnerna är **WME**, **ChatGPT**, **↔** och **Gemini**.
+
+Har du använt Manuell import visas också kolumnen **Manuell**, med samma ikoner som för ChatGPT och Gemini.
 
 **I värdekolumnerna**
 
@@ -157,6 +159,8 @@ Du bestämmer vilka förslag som förs in, och du sparar alltid själv med WME:s
 
 Vill du ångra innan du sparat använder du WME:s ångra-knapp som vanligt. För laddstationer lägger **✎** in laddaren i WME:s formulär för nya laddare. Importerade laddare är låsta i WME och kan inte ändras av WPI. Saknar platsen adress helt i WME använder WPI kartområdets län och land när gata, husnummer eller ort läggs in.
 
+**Redigera själv.** Klicka på **Redigera** under tabellen. Alla WME-fält blir redigerbara på en gång, och fält du ändrar blir blå. ✎ vid ett AI-förslag fyller då i fältet i stället för att lägga in värdet direkt, så att du kan justera det. Klicka **Lägg in i WME** för att föra in de ändrade fälten, eller **Avbryt**. Det du har skrivit ligger kvar om ett AI-svar kommer in under tiden.
+
 ## Inställningar
 
 Inställningarna finns under **Avancerat och felsökning → Diagnostik**. Den enda du har anledning att ändra är **GPT-start**, och bara om du granskar flera platser i rad.
@@ -184,7 +188,7 @@ Meddelanden som kräver att du gör något visas i rött i panelen och i kartöv
 | GPT stoppades efter 10 minuter utan komplett svar | Titta i ChatGPT-fliken efter felmeddelanden eller gränser, och starta om. |
 | Kunde inte bekräfta att frågan skickades. | Titta i ChatGPT-fliken innan du försöker igen, så att frågan inte skickas två gånger. |
 | Alla GPT-platser är upptagna / Alla Gemini-granskningar pågår | Vänta tills någon granskning är klar och klicka Start igen. |
-| Vänta tills startkön är klar. | WPI väljer platser i WME medan startkön arbetar. Vänta några sekunder innan du klickar på en annan plats. |
+| Vänta tills startkön är klar. | Visas om du startar en granskning eller en tolkning från panelen medan startkön arbetar. Vänta några sekunder. En plats du klickar på i kartöversikten väljs automatiskt när kön är klar. |
 | WME har bytt plats. Starta granskningen igen från listan. | Platsen ändrades under starten. Starta om från kartöversikten. |
 | Gemini har nått sin användningsgräns. | Vänta tills gränsen återställs, eller granska med GPT. WPI stoppar de Gemini-granskningar som inte hunnit skickas. |
 | ChatGPT har nått sin användningsgräns. | Vänta tills gränsen återställs, eller granska med Gemini. WPI stoppar de GPT-granskningar som inte hunnit skickas. |

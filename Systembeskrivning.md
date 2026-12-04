@@ -1,12 +1,12 @@
 # WPI – System- och processbeskrivning
 
-Version 0.18.3 · uppdaterad 2026-12-04 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.4 · uppdaterad 2026-12-04 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Syfte och omfattning
 
-Dokumentet beskriver hur WPI 0.18.3 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
+Dokumentet beskriver hur WPI 0.18.4 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
 
-WPI är ett Tampermonkey-skript i en enda fil, cirka 9 900 rader och 460 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.3. Mätvärdena står i avsnittet om mätresultat.
+WPI är ett Tampermonkey-skript i en enda fil, cirka 10 200 rader och 480 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.4. Mätvärdena står i avsnittet om mätresultat.
 
 ## Arkitektur
 
@@ -33,7 +33,7 @@ En granskning går från Start i WME, via en Gemini- och en ChatGPT-flik, tillba
 5. **GPT-jobb.** WME håller jobbet enligt GPT-startläget, tilldelar sedan en GPT-bana och öppnar eller återanvänder dess ChatGPT-flik. Fliken väntar tills sidan är klar, kontrollerar att användaren är inloggad, slår på och bekräftar tillfällig chatt, fyller i, kontrollerar och skickar. Frågan räknas som skickad när skrivfältet tömts och svaret börjat skrivas.
 6. **Svaren.** Gemini-fliken väntar tills svarstexten varit oförändrad en tid, läser JSON-blocket, lagar det eller ställer en rättningsfråga, och skriver svaret till GM-lagringen. Saknar svaret källor skriver fliken i stället statusen requeue: WME stänger fliken och ställer jobbet sist i Gemini-kön för ett nytt försök, en gång. ChatGPT-fliken läser svaret från ChatGPT:s eget svarsflöde eller från sidan.
 7. **Import.** WME får svaren via lyssnare på GM-lagringen och regelbunden kontroll: var 500:e ms för GPT och var 1,5 s för Gemini. Svaret valideras, plats-ID kontrolleras och Geminis webbplatsförslag provas. Sedan visas jämförelsetabellen och rutorna blir gröna.
-8. **Användaren.** Förslag förs in lokalt i WME med ✎ och sparas av användaren. När WPI ser att ändringarna sparats blir rutorna svarta. Kartöversiktens fältrutor ritas om när en plats ändras (wme-data-model-objects-changed) och efter varje inläggning från WPI. Saknar platsen adress helt används kartområdets län och land (getTopState, getTopCountry).
+8. **Användaren.** Förslag förs in lokalt i WME med ✎ och sparas av användaren. När WPI ser att ändringarna sparats blir rutorna svarta. Kartöversiktens fältrutor ritas om när en plats ändras (wme-data-model-objects-changed) och efter varje inläggning från WPI. Saknar platsen adress helt används kartområdets län och land (getTopState, getTopCountry). Med Redigera blir hela WME-kolumnen redigerbar, och bara ändrade fält läggs in (wme-edit-applied).
 
 Om ett steg misslyckas stoppar jobbet med ett meddelande i stället för att gå vidare, se Krav och skydd.
 
@@ -41,7 +41,7 @@ Om ett steg misslyckas stoppar jobbet med ett meddelande i stället för att gå
 
 Tre köer och ett lås ser till att en Gemini-flik aldrig klickar samtidigt som en annan Gemini-flik eller medan en ChatGPT-sida startar. Allt annat får ske parallellt, till exempel att AI:erna skriver sina svar.
 
-**Startkön (WME).** Varje klick på Start i kartöversikten läggs i kön direkt. Kön startar en plats i taget: väljer platsen i WME, väntar högst 5 s på Google-texten från service providers, bygger frågan, skapar Gemini-jobbet och sedan GPT-jobbet. Tiden i kartöversikten räknas från klicket.
+**Startkön (WME).** Varje klick på Start i kartöversikten läggs i kön direkt. Kön startar en plats i taget: väljer platsen i WME, väntar högst 5 s på Google-texten från service providers, bygger frågan, skapar Gemini-jobbet och sedan GPT-jobbet. Tiden i kartöversikten räknas från klicket. Båda jobben byggs från samma inläsning av platsen, utan extra omritning av panelen (0.18.4). Klickar användaren på en plats under tiden sparas valet och genomförs när kön är klar (map-select-deferred, map-select-resumed). Ett Start-klick medan det valet genomförs får en egen körning efteråt, så att två val aldrig sker samtidigt.
 
 **Gemini-kön (WME).** Högst 5 Gemini-jobb samtidigt. Bara en Gemini-flik i taget får vara öppen utan att dess fråga är mottagen. Nästa flik öppnas först när föregående fråga är mottagen (`reviewAcceptedAt`). En flik som hängt sig släpper kön efter 60 s. Ett jobb vars svar saknade källor ställs sist i kön, så att övriga platser inte väntar på omförsöket.
 
@@ -123,6 +123,8 @@ AI:n svarar med ett kompakt JSON-objekt som WPI expanderar, lagar om det går oc
 
 **Kontroller vid import.** Svaret måste ha rätt plats-ID. Alla källadresser passerar `safeUrl` och måste vara https till en publik adress. Ett nytt webbplatsförslag från Gemini hämtas och underkänns om sidan är en felsida eller omdirigeras till en annan sida (`gemini-website-check-passed`, `-failed`).
 
+**Manuell import.** WPI-JSON importeras direkt. Annan text skickas som ett eget Gemini-jobb (`purpose: pasted-text`) med en fråga som förbjuder webbsökning (`pastedTextPrompt`). Svaret kontrolleras som vanligt och läggs i kolumnen Manuell. Arbetsfliken frågar inte om när ett sådant svar saknar källor, och jobbet syns inte i kartöversikten. Har Gemini nått sin användningsgräns, nu eller under de senaste tre timmarna, tolkar ChatGPT texten i stället.
+
 ## Mätresultat som styr konstruktionen
 
 De viktigaste reglerna i WPI bygger på mätningar, inte på antaganden. Två tidigare slutsatser visade sig vara fel när fler loggar analyserades, så en regel som ser onödig ut ska kontrolleras mot loggarna innan den tas bort.
@@ -170,6 +172,8 @@ Viktiga händelser att leta efter i en logg: `map-start-queued`, `gemini-tab-ope
 
 Sedan 0.18.1–0.18.3 även `gemini-no-sources`, `gemini-requeued`, `gemini-usage-limit`, `chatgpt-usage-limit`, `gpt-tab-closed` och `address-base-fallback`.
 
+Från 0.18.4 även `map-start-read` (inläsningstid per plats), `map-select-deferred`, `map-select-resumed`, `wme-edit-opened`, `wme-edit-applied`, `pasted-text-start` och `pasted-text-fallback-gpt`.
+
 ## Test och kvalitetssäkring
 
 Varje version provas först automatiskt mot föregående version och sedan på riktigt med fem standardplatser i WME. Simulatorerna kan inte återskapa Geminis och ChatGPT:s verkliga tidsbeteende, så den riktiga körningen och dess logg avgör.
@@ -178,7 +182,7 @@ Varje version provas först automatiskt mot föregående version och sedan på r
 
 | Test | Vad det provar |
 | --- | --- |
-| `gemini-sim.js` + `loop.sh` | Gemini-arbetaren mot en simulerad Gemini-sida i 42 scenarier: missade klick, tillfällig chatt som inte slås på, trasig JSON, rättningsfrågor, väntan på GPT, långsam sida och omladdningar |
+| `gemini-sim.js` + `loop.sh` | Gemini-arbetaren mot en simulerad Gemini-sida i 43 scenarier: missade klick, tillfällig chatt som inte slås på, trasig JSON, rättningsfrågor, väntan på GPT, långsam sida och omladdningar |
 | `wme-smoke.js` | Att panelen laddas i WME utan fel |
 | `wme-check.js` | Gemini-köns regler för när nästa flik får öppnas |
 | `wme-hold-check.js` | Startkön, GPT-startlägena och räknarna per WME-flik |
@@ -188,6 +192,8 @@ Varje version provas först automatiskt mot föregående version och sedan på r
 | `chatgpt-temp-check.js`, `chatgpt-loggedout-check.js`, `chatgpt-unready-check.js` | ChatGPT-arbetaren: tillfällig chatt, utloggning och sidor som inte är klara |
 | `prune-check.js` | Rensningen av diagnostikloggen |
 | `v181-check.js`, `v182-check.js`, `v183-check.js` | Ändringarna i respektive version: användningsgräns, svar utan källor och omförsök sist i kön, kartöversiktens uppdatering och Dölj kompletta, stängd GPT-flik, adress utan län och loggens storlek |
+| `v184-check.js` | Startkön med uppskjutet platsval, redigering av hela WME-kolumnen och tolkning av inklistrad text |
+| `wme-edit-smoke.js`, `wme-pasted-smoke.js` | WPI i WME-läge med en SDK-attrapp: redigering och inläggning, samt manuell import av fritext till kolumnen Manuell |
 
 **Regression.** Alla simulatorscenarier körs mot både ny och föregående version, och utfallen jämförs. Varje skillnad ska vara avsiktlig och förklarad.
 
@@ -210,15 +216,15 @@ Varje ändring som lämnas ut får ett nytt versionsnummer, och ingen version l�
 5. Lämna ut filen.
 6. Kör de fem standardplatserna i WME och exportera AI-loggen.
 7. Analysera loggen. Bekräftar den inte ändringen rättas den i nästa version.
-8. När versionen är godkänd: ladda upp filen till main på GitHub och skapa en release, se *Distribution under betan*.
+8. När versionen är godkänd: ladda upp filen, dokumenten och releasetexten (release-notes/vX.Y.Z.md) till main på GitHub. Releasen skapas då automatiskt, se *Distribution under betan*.
 
-**Distribution under betan.** Skriptet ligger i det publika repot [ulle2waze/wme-place-inspector-se](https://github.com/ulle2waze/wme-place-inspector-se) som `WME_Place_Inspector_SE.user.js`. Filnamnet ändras aldrig, eftersom `@updateURL` och `@downloadURL` pekar på filens raw-adress i `main`. Repot måste vara publikt: från ett privat repo kan Tampermonkey inte hämta filen utan inloggning. Tampermonkey letar efter uppdateringar en gång per dygn, och testarna kan tvinga fram en kontroll i Tampermonkeys meny. raw.githubusercontent.com kan visa den gamla filen i upp till 5 minuter efter en uppladdning. Varje utlämnad version får en release med taggen `vX.Y.Z`, markerad som förhandsversion, med ändringslogg och filen som bilaga. Felrapporter tas emot som ärenden (Issues) i repot, men diagnostikloggar skickas direkt till utvecklaren, eftersom ärendena är offentliga. Manualen och den här beskrivningen ligger i repot som Markdown-filer.
+**Distribution under betan.** Skriptet ligger i det publika repot [ulle2waze/wme-place-inspector-se](https://github.com/ulle2waze/wme-place-inspector-se) som `WME_Place_Inspector_SE.user.js`. Filnamnet ändras aldrig, eftersom `@updateURL` och `@downloadURL` pekar på filens raw-adress i `main`. Repot måste vara publikt: från ett privat repo kan Tampermonkey inte hämta filen utan inloggning. Tampermonkey letar efter uppdateringar en gång per dygn, och testarna kan tvinga fram en kontroll i Tampermonkeys meny. raw.githubusercontent.com kan visa den gamla filen i upp till 5 minuter efter en uppladdning. Varje utlämnad version får en release med taggen `vX.Y.Z`, markerad som förhandsversion, med ändringslogg och filen som bilaga. Releasen skapas av arbetsflödet .github/workflows/release.yml när en ny version av skriptet hamnar i main: det läser @version och skapar taggen och releasen om de saknas och releasetexten release-notes/vX.Y.Z.md finns. Sessionen som bygger WPI får inte skapa releaser eller taggar själv. Felrapporter tas emot som ärenden (Issues) i repot, men diagnostikloggar skickas direkt till utvecklaren, eftersom ärendena är offentliga. Manualen och den här beskrivningen ligger i repot som Markdown-filer.
 
 **Publicering för alla.** WPI publiceras på Greasy Fork och synkas från GitHub via webhook. Greasy Forks regler kräver att koden inte är minifierad och att skriptet är högst 2 MB. WPI är 0,45 MB och o-minifierat.
 
 ## Kända begränsningar och öppna punkter
 
-Inga kända fel finns i 0.18.3, men några beslut och städningar återstår.
+Inga kända fel finns i 0.18.4, men några beslut och städningar återstår.
 
 **Beslut som behövs**
 
