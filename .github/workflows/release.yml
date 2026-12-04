@@ -1,0 +1,53 @@
+# Skapar taggen och releasen när en ny version av skriptet hamnar i main.
+# Kräver en releasetext i release-notes/vX.Y.Z.md för versionen i @version.
+# Finns releasen redan, eller saknas releasetexten, görs ingenting.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'WME_Place_Inspector_SE.user.js'
+      - 'release-notes/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Läs versionen i skripthuvudet
+        id: version
+        run: |
+          VERSION=$(sed -n 's#^// @version[[:space:]]*\([0-9][0-9.]*\).*#\1#p' WME_Place_Inspector_SE.user.js | head -n 1)
+          if [ -z "$VERSION" ]; then echo "Hittade ingen @version i skriptet"; exit 1; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Version: $VERSION"
+
+      - name: Skapa releasen om den saknas
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          TAG="v$VERSION"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "Releasen $TAG finns redan."
+            exit 0
+          fi
+          NOTES="release-notes/$TAG.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "Releasetexten $NOTES saknas. Ingen release skapas."
+            exit 0
+          fi
+          case "$VERSION" in
+            0.*) TITLE="$VERSION – beta"; PRE="--prerelease" ;;
+            *)   TITLE="$VERSION";        PRE="" ;;
+          esac
+          gh release create "$TAG" WME_Place_Inspector_SE.user.js \
+            --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$NOTES" $PRE
+          echo "Skapade releasen $TAG."
