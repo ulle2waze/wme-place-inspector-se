@@ -149,6 +149,15 @@ def main():
         chains.append({'name': name, 'patterns': pat_list, 'type': type_name,
                        'always': rec['always'], 'often': rec['often'], 'comment': rec['comment']})
 
+    # Samma namnmönster i flera kedjor betyder oftast en kopierad rad: bara den första används.
+    seen = {}
+    for chain in chains:
+        for pat in chain['patterns']:
+            if pat in seen:
+                warnings.append(f'Kedjor: {chain["name"]} har samma namnmönster "{pat}" som {seen[pat]}. Bara {seen[pat]} används för det mönstret.')
+            else:
+                seen[pat] = chain['name']
+
     for w in warnings:
         print('Varning:', w)
     if errors:

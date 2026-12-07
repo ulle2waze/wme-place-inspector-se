@@ -1,6 +1,6 @@
 {
  "format": 1,
- "synced": "2026-12-07T15:11:23+00:00",
+ "synced": "2026-12-07T20:11:02+00:00",
  "source": "Google-arket WPI – Standardservices per verksamhetstyp",
  "types": [
   {
@@ -523,6 +523,23 @@
    ],
    "often": [],
    "comment": "Betalsätt anges i laddstationens egna fält, inte som Services."
+  },
+  {
+   "name": "Skola",
+   "categories": [
+    "SCHOOL"
+   ],
+   "patterns": [],
+   "always": [
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "WI_FI",
+    "AIR_CONDITIONING"
+   ],
+   "often": [
+    "PARKING_FOR_CUSTOMERS"
+   ],
+   "comment": ""
   }
  ],
  "chains": [
@@ -546,6 +563,48 @@
     "DRIVETHROUGH"
    ],
    "comment": "Drive-through saknas ofta i stadskärnor och gallerior, därför Ofta."
+  },
+  {
+   "name": "MAX",
+   "patterns": [
+    "mcdonald's"
+   ],
+   "type": "Snabbmatsrestaurang",
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "WI_FI",
+    "TAKE_AWAY",
+    "AIR_CONDITIONING"
+   ],
+   "often": [
+    "PARKING_FOR_CUSTOMERS",
+    "OUTSIDE_SEATING",
+    "DRIVETHROUGH"
+   ],
+   "comment": "Drive-through saknas ofta i stadskärnor och gallerior, därför Ofta."
+  },
+  {
+   "name": "ChopChop",
+   "patterns": [
+    "mcdonald's"
+   ],
+   "type": "Snabbmatsrestaurang",
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "TAKE_AWAY",
+    "AIR_CONDITIONING"
+   ],
+   "often": [
+    "PARKING_FOR_CUSTOMERS",
+    "WI_FI",
+    "OUTSIDE_SEATING",
+    "DRIVETHROUGH"
+   ],
+   "comment": ""
   }
  ]
 }
