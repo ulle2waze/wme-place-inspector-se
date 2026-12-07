@@ -1,12 +1,12 @@
 # WPI – System- och processbeskrivning
 
-Version 0.18.4 · uppdaterad 2026-12-04 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.6 · uppdaterad 2026-12-07 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Syfte och omfattning
 
-Dokumentet beskriver hur WPI 0.18.4 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
+Dokumentet beskriver hur WPI 0.18.6 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
 
-WPI är ett Tampermonkey-skript i en enda fil, cirka 10 200 rader och 480 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.4. Mätvärdena står i avsnittet om mätresultat.
+WPI är ett Tampermonkey-skript i en enda fil, cirka 10 400 rader och 500 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.4. Mätvärdena står i avsnittet om mätresultat.
 
 ## Arkitektur
 
@@ -20,6 +20,7 @@ Heldragna pilar är läsning och skrivning i GM-lagringen. Streckade pilar betyd
 - **Kommunikation.** Jobb, status och svar skrivs som nycklar per jobbtoken, till exempel `wpi-gemini-<token>-status`. Lyssnare (`GM_addValueChangeListener`) väcker mottagaren direkt, och regelbunden kontroll fångar det som missas i dolda flikar.
 - **Lås.** Gemini-flikarna delar ett Web Locks-lås, eftersom de ligger på samma webbplats.
 - **Källor.** Google-texten läses från platsens service providers i WME. Källsidor hämtas med Tampermonkeys nätverksanrop.
+- **Servicesprofiler.** Standardservices per verksamhetstyp och kedja redigeras i ett delat Google-ark och synkas till `profiles/services.json` i repot. WME-fliken hämtar filen från raw.githubusercontent.com, se avsnittet Servicesprofiler.
 - **AI Gateway (valfri).** *Granska med AI* skickar frågan till en egen Cloudflare Worker i stället för till webbchattarna. Den används inte i det vanliga flödet.
 
 ## Granskningsflödet steg för steg
@@ -27,13 +28,13 @@ Heldragna pilar är läsning och skrivning i GM-lagringen. Streckade pilar betyd
 En granskning går från Start i WME, via en Gemini- och en ChatGPT-flik, tillbaka till WME:s jämförelsetabell. Stegen nedan gäller en plats med båda AI:erna och Gemini-flödet *En fråga*.
 
 1. **Start.** Användaren klickar Start i kartöversikten eller GPT/✦ i panelen. Startkön tar platsen när den står först.
-2. **Underlag.** WME väljer platsen, tar en ögonblicksbild av dess värden och väntar högst 5 s på texten från Google-länken under service providers. Frågan byggs av platsens fakta, Google-texten och JSON-mallen.
+2. **Underlag.** WME väljer platsen, tar en ögonblicksbild av dess värden och väntar högst 5 s på texten från Google-länken under service providers. Frågan byggs av platsens fakta, Google-texten, platsens servicesprofil och JSON-mallen.
 3. **Gemini-jobb.** WME skriver jobbet till GM-lagringen och ställer det i Gemini-kön. När kön släpper öppnas gemini.google.com i en bakgrundsflik med jobbets token i adressen.
 4. **Gemini skickar.** Fliken tar skrivfältslåset, väntar om någon ChatGPT-flik startar, laddar om sidan om den väntat mer än 4 s, klickar på tillfällig chatt och bekräftar läget. Tar bekräftelsen 2 s eller mer laddas sidan om innan frågan fylls i. Sedan fyller den i frågan, kontrollerar texten, klickar Skicka och bekräftar att frågan i chatten är WPI:s. Frågan räknas som mottagen och låset släpps.
 5. **GPT-jobb.** WME håller jobbet enligt GPT-startläget, tilldelar sedan en GPT-bana och öppnar eller återanvänder dess ChatGPT-flik. Fliken väntar tills sidan är klar, kontrollerar att användaren är inloggad, slår på och bekräftar tillfällig chatt, fyller i, kontrollerar och skickar. Frågan räknas som skickad när skrivfältet tömts och svaret börjat skrivas.
 6. **Svaren.** Gemini-fliken väntar tills svarstexten varit oförändrad en tid, läser JSON-blocket, lagar det eller ställer en rättningsfråga, och skriver svaret till GM-lagringen. Saknar svaret källor skriver fliken i stället statusen requeue: WME stänger fliken och ställer jobbet sist i Gemini-kön för ett nytt försök, en gång. ChatGPT-fliken läser svaret från ChatGPT:s eget svarsflöde eller från sidan.
 7. **Import.** WME får svaren via lyssnare på GM-lagringen och regelbunden kontroll: var 500:e ms för GPT och var 1,5 s för Gemini. Svaret valideras, plats-ID kontrolleras och Geminis webbplatsförslag provas. Sedan visas jämförelsetabellen och rutorna blir gröna.
-8. **Användaren.** Förslag förs in lokalt i WME med ✎ och sparas av användaren. När WPI ser att ändringarna sparats blir rutorna svarta. Kartöversiktens fältrutor ritas om när en plats ändras (wme-data-model-objects-changed) och efter varje inläggning från WPI. Saknar platsen adress helt används kartområdets län och land (getTopState, getTopCountry). Med Redigera blir hela WME-kolumnen redigerbar, och bara ändrade fält läggs in (wme-edit-applied).
+8. **Användaren.** Förslag förs in lokalt i WME med ✎ och sparas av användaren. När WPI ser att ändringarna sparats blir rutorna svarta. Kartöversiktens fältrutor ritas om när en plats ändras (wme-data-model-objects-changed) och efter varje inläggning från WPI. Saknar platsen adress helt används kartområdets län och land (getTopState, getTopCountry). Med Redigera blir hela WME-kolumnen redigerbar, och bara ändrade fält läggs in (wme-edit-applied). *Lägg in alla* hoppar över fält som användaren bockat ur; valen gäller den markerade platsen och nollställs vid platsbyte (0.18.6).
 
 Om ett steg misslyckas stoppar jobbet med ett meddelande i stället för att gå vidare, se Krav och skydd.
 
@@ -93,6 +94,24 @@ Två krav får aldrig brytas: tillfällig chatt ska vara bekräftad innan en fr�
 | Användningsgräns | Ser en AI-flik ett meddelande om nådd gräns stoppas den AI:ns jobb som inte skickats, med ett rött besked. Den andra AI:n fortsätter (0.18.1). | `gemini-usage-limit`, `chatgpt-usage-limit`, `gemini-stopped-usage-limit`, `gpt-stopped-usage-limit` |
 | Stängd ChatGPT-flik | En ChatGPT-flik som stängs innan svaret kommit stoppar jobbet efter 3 s med ett rött besked. Ett svar som hunnit sparas används som vanligt (0.18.3). | `gpt-tab-closed` |
 | Officiell butikssida | En adress utan https:// får det tillagt, och http blir https. En adress utan domän stoppar Gemini-starten med ett rött besked (0.18.1). | – |
+| Servicesprofiler som inte går att hämta | WPI använder den sparade kopian, eller den som är inbyggd i skriptet. En hämtad fil med fel format används inte (0.18.6). | `profiles-loaded`, `profiles-failed` |
+
+## Servicesprofiler
+
+Servicesprofilerna anger vilka services som normalt alltid finns för en verksamhetstyp eller kedja. De styr både AI-frågan, WPI:s påfyllning av förslag och den gula Services-rutan i kartöversikten (0.18.6).
+
+**Källa och synk.** Profilerna redigeras i Google-arket *WPI – Standardservices per verksamhetstyp* på utvecklarens Drive, delat med testarna. Länken står inte i repot. Fliken Verksamhetstyper har kolumnerna Verksamhetstyp, WME-kategorier, Namnmönster, en kolumn per WME-service och Kommentar. Fliken Kedjor har Kedja, Namnmönster, Verksamhetstyp, servicekolumnerna och Kommentar. Värdena är Alltid, Ofta eller tomt. Vid en synk exporteras arket som .xlsx och `tools/sync_profiles.py` skriver `profiles/services.json`. Skriptet stoppar utan att skriva något vid okända värden, okända WME-kategorier (kontrolleras mot kategoritabellen i WPI) eller fel kolumnrubriker, och pekar ut cellen. Filen pushas till main. En synk kräver ingen ny skriptversion och skapar ingen release, eftersom arbetsflödet bara reagerar på skriptet och releasetexterna.
+
+**Format.** `{"format":1,"synced":"…","types":[…],"chains":[…]}`. Varje rad har namn, mönster, `always` och `often` som WME:s service-id (till exempel `CREDIT_CARDS`) och en kommentar. Typerna har dessutom `categories`.
+
+**Hämtning.** WME-fliken hämtar filen när WPI startar, med 15 s tidsgräns, och sparar den i GM-lagringen (`wpi-service-profiles-v1`). En sparad kopia yngre än ett dygn används utan ny hämtning. Varje version av skriptet har en inbyggd kopia av filen som den såg ut vid releasen. En sparad kopia används bara om den är synkad senare än den inbyggda, och en hämtad fil används alltid om formatet stämmer. *Avancerat och felsökning → Servicesprofiler* visar antal typer och kedjor, synkdatum och källa, och *Hämta nu* hämtar direkt.
+
+**Matchning.** Namn och mönster jämförs utan versaler, diakritiska tecken och apostrofer. En kedja vars mönster finns i platsens namn går först. Därefter en verksamhetstyp som har en av platsens kategorier och vars namnmönster finns i namnet. En typ utan kategorier matchas bara på namn, till exempel Systembolaget. Sist en typ utan mönster som har en av platsens kategorier, i arkets ordning.
+
+**Användning.** Bara Alltid används i dagsläget; Ofta följer med i filen men skickas inte till AI:n.
+- *Frågan:* profilens Alltid-services och kommentar ersätter de tidigare hårdkodade reglerna om Betalkort, Toalett och vårdmottagningar. AI:n ska föreslå dem när de saknas i WME, med manuell kontroll om källa saknas och inget talar emot dem. Övriga services bara med källa. Platser utan profil får de tidigare reglerna.
+- *Påfyllning:* saknas en Alltid-service i både WME och AI:ns förslag lägger WPI till den i förslaget, märkt *enligt profil*. Det görs inte om AI:n nämnt servicen i sin förklaring till Services, inte för Betalkort när förklaringen säger att kort inte tas, och inte i kolumnen Manuell. AI:ns förslag ändras eller tas aldrig bort.
+- *Kartöversikten och granskningen:* Services blir gul när en Alltid-service saknas i WME, och den lokala granskningen får fyndet *saknar enligt profil*. Tomma Services flaggas även för kategorier som tidigare inte räknades som kundbesöksverksamhet, om profilen har Alltid-services.
 
 ## Svarsformat och validering
 
@@ -174,6 +193,8 @@ Sedan 0.18.1–0.18.3 även `gemini-no-sources`, `gemini-requeued`, `gemini-usag
 
 Från 0.18.4 även `map-start-read` (inläsningstid per plats), `map-select-deferred`, `map-select-resumed`, `wme-edit-opened`, `wme-edit-applied`, `pasted-text-start` och `pasted-text-fallback-gpt`.
 
+Från 0.18.6 även `profiles-loaded` (antal typer och kedjor, synkdatum) och `profiles-failed` (orsak och vilken kopia som används).
+
 ## Test och kvalitetssäkring
 
 Varje version provas först automatiskt mot föregående version och sedan på riktigt med fem standardplatser i WME. Simulatorerna kan inte återskapa Geminis och ChatGPT:s verkliga tidsbeteende, så den riktiga körningen och dess logg avgör.
@@ -193,6 +214,9 @@ Varje version provas först automatiskt mot föregående version och sedan på r
 | `prune-check.js` | Rensningen av diagnostikloggen |
 | `v181-check.js`, `v182-check.js`, `v183-check.js` | Ändringarna i respektive version: användningsgräns, svar utan källor och omförsök sist i kön, kartöversiktens uppdatering och Dölj kompletta, stängd GPT-flik, adress utan län och loggens storlek |
 | `v184-check.js` | Startkön med uppskjutet platsval, redigering av hela WME-kolumnen och tolkning av inklistrad text |
+| `v185-check.js` | Öppettider med ensiffrig timme (7:00) godtas i granskningen och kartöversikten |
+| `v186-check.js` | Servicesprofiler i WME-läge: hämtning, fråga, påfyllning, gul ruta, kryssrutor vid Lägg in alla och utfällbar beskrivning |
+| `profile-check.js` | Profilmatchning, saknade Alltid-services, frågeregeln och valet mellan inbyggd kopia, sparad kopia och hämtad fil |
 | `wme-edit-smoke.js`, `wme-pasted-smoke.js` | WPI i WME-läge med en SDK-attrapp: redigering och inläggning, samt manuell import av fritext till kolumnen Manuell |
 
 **Regression.** Alla simulatorscenarier körs mot både ny och föregående version, och utfallen jämförs. Varje skillnad ska vara avsiktlig och förklarad.
@@ -216,7 +240,9 @@ Varje ändring som lämnas ut får ett nytt versionsnummer, och ingen version l�
 5. Lämna ut filen.
 6. Kör de fem standardplatserna i WME och exportera AI-loggen.
 7. Analysera loggen. Bekräftar den inte ändringen rättas den i nästa version.
-8. När versionen är godkänd: ladda upp filen, dokumenten och releasetexten (release-notes/vX.Y.Z.md) till main på GitHub. Releasen skapas då automatiskt, se *Distribution under betan*.
+8. När versionen är godkänd: synka servicesprofilerna och bädda in samma data som skriptets inbyggda kopia (`WPI_BUNDLED_PROFILES`). Ladda sedan upp filen, profilfilen, dokumenten och releasetexten (release-notes/vX.Y.Z.md) till main på GitHub. Releasen skapas då automatiskt, se *Distribution under betan*.
+
+**Synka servicesprofilerna mellan versioner.** Exportera arket som .xlsx, kör `python3 tools/sync_profiles.py arket.xlsx`, rätta eventuella fel i arket och pusha `profiles/services.json` till main. WPI hämtar den nya filen inom ett dygn, eller direkt med *Hämta nu*.
 
 **Distribution under betan.** Skriptet ligger i det publika repot [ulle2waze/wme-place-inspector-se](https://github.com/ulle2waze/wme-place-inspector-se) som `WME_Place_Inspector_SE.user.js`. Filnamnet ändras aldrig, eftersom `@updateURL` och `@downloadURL` pekar på filens raw-adress i `main`. Repot måste vara publikt: från ett privat repo kan Tampermonkey inte hämta filen utan inloggning. Tampermonkey letar efter uppdateringar en gång per dygn, och testarna kan tvinga fram en kontroll i Tampermonkeys meny. raw.githubusercontent.com kan visa den gamla filen i upp till 5 minuter efter en uppladdning. Varje utlämnad version får en release med taggen `vX.Y.Z`, markerad som förhandsversion, med ändringslogg och filen som bilaga. Releasen skapas av arbetsflödet .github/workflows/release.yml när en ny version av skriptet hamnar i main: det läser @version och skapar taggen och releasen om de saknas och releasetexten release-notes/vX.Y.Z.md finns. Sessionen som bygger WPI får inte skapa releaser eller taggar själv. Felrapporter tas emot som ärenden (Issues) i repot, men diagnostikloggar skickas direkt till utvecklaren, eftersom ärendena är offentliga. Manualen och den här beskrivningen ligger i repot som Markdown-filer.
 
@@ -224,13 +250,14 @@ Varje ändring som lämnas ut får ett nytt versionsnummer, och ingen version l�
 
 ## Kända begränsningar och öppna punkter
 
-Inga kända fel finns i 0.18.4, men några beslut och städningar återstår.
+Inga kända fel finns i 0.18.6, men några beslut och städningar återstår.
 
 **Beslut som behövs**
 
 - [x] Adress till GitHub-repot, så att `@updateURL` och `@downloadURL` kan läggas in.
 - [ ] Grundinställning för GPT-start vid ny installation: *efter Geminis fråga* eller *plats för plats*.
 - [ ] Om kontrollen av tillfällig chatt före följd- och rättningsfrågor ska bli en spärr, när loggarna visat att den är pålitlig.
+- [ ] Om och hur Ofta-värdena i servicesprofilerna ska användas.
 
 **Städning**
 
@@ -244,6 +271,7 @@ Inga kända fel finns i 0.18.4, men några beslut och städningar återstår.
 - En duplicerad WME-flik delar ID med originalet. Bedömt att det inte förekommer.
 - En källadress som användaren själv skriver in kontrolleras inte lika hårt som en adress från Gemini.
 - Vid import av ett svar för en nedlagd eller flyttad verksamhet får saknade fält ett tomt WME-värde.
+- Påfyllningen från servicesprofilen känner bara igen att AI:n tagit ställning mot en service när servicen nämns vid namn. "Endast avhämtning" hindrar alltså inte att Toalett fylls på.
 - Google-providern läggs ibland inte till trots träffar, eftersom ingen träff matchar namn och adress tillräckligt väl. Sågs tre gånger den 4 december. Loggen visar inte träffarna, så det är oklart om matchningen är för sträng.
 
 **Begränsningar**

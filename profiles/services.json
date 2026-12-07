@@ -1,0 +1,551 @@
+{
+ "format": 1,
+ "synced": "2026-12-07T15:11:23+00:00",
+ "source": "Google-arket WPI – Standardservices per verksamhetstyp",
+ "types": [
+  {
+   "name": "Restaurang",
+   "categories": [
+    "RESTAURANT"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE",
+    "WI_FI",
+    "RESERVATIONS",
+    "TAKE_AWAY",
+    "DELIVERIES",
+    "OUTSIDE_SEATING",
+    "AIR_CONDITIONING"
+   ],
+   "comment": "Toalett gäller servering på plats."
+  },
+  {
+   "name": "Snabbmatsrestaurang",
+   "categories": [
+    "FAST_FOOD"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "TAKE_AWAY"
+   ],
+   "often": [
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "WI_FI",
+    "DELIVERIES",
+    "OUTSIDE_SEATING",
+    "DRIVETHROUGH"
+   ],
+   "comment": "Drive-through främst vid infartsleder och externa handelsområden."
+  },
+  {
+   "name": "Pizzeria",
+   "categories": [
+    "RESTAURANT",
+    "FAST_FOOD"
+   ],
+   "patterns": [
+    "pizz"
+   ],
+   "always": [
+    "CREDIT_CARDS",
+    "TAKE_AWAY"
+   ],
+   "often": [
+    "RESTROOMS",
+    "DELIVERIES"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Kafé",
+   "categories": [
+    "CAFE",
+    "BAKERY"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE",
+    "WI_FI",
+    "TAKE_AWAY",
+    "OUTSIDE_SEATING"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Bar och pub",
+   "categories": [
+    "BAR"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS"
+   ],
+   "often": [
+    "RESERVATIONS",
+    "OUTSIDE_SEATING"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Gatukök och kiosk",
+   "categories": [
+    "FAST_FOOD",
+    "CONVENIENCE_STORE"
+   ],
+   "patterns": [
+    "gatukök",
+    "grill",
+    "kiosk",
+    "korv"
+   ],
+   "always": [
+    "CREDIT_CARDS",
+    "TAKE_AWAY"
+   ],
+   "often": [],
+   "comment": "Toalett antas inte."
+  },
+  {
+   "name": "Hotell",
+   "categories": [
+    "HOTEL",
+    "HOSTEL",
+    "BED_AND_BREAKFAST"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS",
+    "WI_FI",
+    "RESERVATIONS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE",
+    "PARKING_FOR_CUSTOMERS",
+    "AIR_CONDITIONING"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Livsmedelsbutik",
+   "categories": [
+    "SUPERMARKET_GROCERY",
+    "CONVENIENCE_STORE",
+    "MARKET"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE",
+    "PARKING_FOR_CUSTOMERS",
+    "DELIVERIES",
+    "CURBSIDE_PICKUP"
+   ],
+   "comment": "Leverans och upphämtning gäller främst större butiker."
+  },
+  {
+   "name": "Stormarknad",
+   "categories": [
+    "SUPERMARKET_GROCERY",
+    "DEPARTMENT_STORE"
+   ],
+   "patterns": [
+    "maxi",
+    "stormarknad",
+    "city gross",
+    "stora coop",
+    "coop forum"
+   ],
+   "always": [
+    "CREDIT_CARDS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "PARKING_FOR_CUSTOMERS",
+    "AIR_CONDITIONING"
+   ],
+   "often": [
+    "RESTROOMS",
+    "DELIVERIES",
+    "CURBSIDE_PICKUP"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Klädbutik",
+   "categories": [
+    "FASHION_AND_CLOTHING"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Elektronikbutik",
+   "categories": [
+    "ELECTRONICS"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE",
+    "PARKING_FOR_CUSTOMERS",
+    "DELIVERIES",
+    "CURBSIDE_PICKUP"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Bygghandel och järnhandel",
+   "categories": [
+    "HARDWARE_STORE"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "PARKING_FOR_CUSTOMERS"
+   ],
+   "often": [
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "DELIVERIES",
+    "CURBSIDE_PICKUP"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Möbelvaruhus",
+   "categories": [
+    "FURNITURE_HOME_STORE"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "PARKING_FOR_CUSTOMERS",
+    "DELIVERIES"
+   ],
+   "often": [
+    "RESTROOMS"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Sport- och fritidsbutik",
+   "categories": [
+    "SPORTING_GOODS"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Apotek",
+   "categories": [
+    "PHARMACY"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Systembolaget",
+   "categories": [],
+   "patterns": [
+    "systembolaget"
+   ],
+   "always": [
+    "CREDIT_CARDS",
+    "WHEELCHAIR_ACCESSIBLE"
+   ],
+   "often": [],
+   "comment": ""
+  },
+  {
+   "name": "Bensinstation",
+   "categories": [
+    "GAS_STATION"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS"
+   ],
+   "often": [
+    "RESTROOMS",
+    "PARKING_FOR_CUSTOMERS",
+    "TAKE_AWAY"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Bank",
+   "categories": [
+    "BANK_FINANCIAL"
+   ],
+   "patterns": [],
+   "always": [
+    "RESERVATIONS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE"
+   ],
+   "comment": "Många kontor är kontantfria. Betalkort gäller inte."
+  },
+  {
+   "name": "Post- och paketombud",
+   "categories": [
+    "POST_OFFICE"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS"
+   ],
+   "often": [],
+   "comment": "Ligger ofta i en annan butik. Services följer då butiken."
+  },
+  {
+   "name": "Vårdcentral och läkare",
+   "categories": [
+    "DOCTOR_CLINIC"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "RESERVATIONS",
+    "AIR_CONDITIONING"
+   ],
+   "often": [
+    "PARKING_FOR_CUSTOMERS"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Tandläkare",
+   "categories": [
+    "DOCTOR_CLINIC"
+   ],
+   "patterns": [
+    "tand",
+    "dental"
+   ],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS",
+    "RESERVATIONS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Sjukhus",
+   "categories": [
+    "HOSPITAL_URGENT_CARE"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "PARKING_FOR_CUSTOMERS",
+    "AIR_CONDITIONING"
+   ],
+   "often": [
+    "WI_FI"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Frisör och skönhetssalong",
+   "categories": [
+    "PERSONAL_CARE"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESERVATIONS"
+   ],
+   "often": [],
+   "comment": ""
+  },
+  {
+   "name": "Gym och träningscenter",
+   "categories": [
+    "GYM_FITNESS"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE",
+    "PARKING_FOR_CUSTOMERS",
+    "WI_FI",
+    "RESERVATIONS",
+    "AIR_CONDITIONING"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Bilverkstad",
+   "categories": [
+    "GARAGE_AUTOMOTIVE_SHOP"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESERVATIONS"
+   ],
+   "often": [
+    "RESTROOMS",
+    "PARKING_FOR_CUSTOMERS"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Biltvätt",
+   "categories": [
+    "CAR_WASH"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS"
+   ],
+   "often": [],
+   "comment": "Drive-through används inte för biltvätt."
+  },
+  {
+   "name": "Biograf och teater",
+   "categories": [
+    "MOVIE_THEATER",
+    "THEATER",
+    "PERFORMING_ARTS_VENUE"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS",
+    "RESERVATIONS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE",
+    "AIR_CONDITIONING"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Museum",
+   "categories": [
+    "MUSEUM",
+    "ART_GALLERY"
+   ],
+   "patterns": [],
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS"
+   ],
+   "often": [
+    "WHEELCHAIR_ACCESSIBLE"
+   ],
+   "comment": ""
+  },
+  {
+   "name": "Bibliotek",
+   "categories": [
+    "LIBRARY"
+   ],
+   "patterns": [],
+   "always": [
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "WI_FI"
+   ],
+   "often": [],
+   "comment": ""
+  },
+  {
+   "name": "Köpcentrum",
+   "categories": [
+    "SHOPPING_CENTER"
+   ],
+   "patterns": [],
+   "always": [
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "PARKING_FOR_CUSTOMERS"
+   ],
+   "often": [
+    "WI_FI"
+   ],
+   "comment": "Gäller själva köpcentret, inte butikerna i det."
+  },
+  {
+   "name": "Laddstation",
+   "categories": [
+    "CHARGING_STATION"
+   ],
+   "patterns": [],
+   "always": [
+    "PARKING_FOR_CUSTOMERS"
+   ],
+   "often": [],
+   "comment": "Betalsätt anges i laddstationens egna fält, inte som Services."
+  }
+ ],
+ "chains": [
+  {
+   "name": "McDonald's",
+   "patterns": [
+    "mcdonald's"
+   ],
+   "type": "Snabbmatsrestaurang",
+   "always": [
+    "CREDIT_CARDS",
+    "RESTROOMS",
+    "WHEELCHAIR_ACCESSIBLE",
+    "WI_FI",
+    "TAKE_AWAY",
+    "AIR_CONDITIONING"
+   ],
+   "often": [
+    "PARKING_FOR_CUSTOMERS",
+    "OUTSIDE_SEATING",
+    "DRIVETHROUGH"
+   ],
+   "comment": "Drive-through saknas ofta i stadskärnor och gallerior, därför Ofta."
+  }
+ ]
+}

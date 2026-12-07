@@ -46,4 +46,5 @@ Vad som är nytt i varje version står under [Releases](https://github.com/ulle2
 - **ChatGPT och Gemini:** platsens uppgifter från WME (namn, adress, kategori, kontaktuppgifter, öppettider och liknande) skickas som fråga i ditt eget konto.
 - **OpenStreetMap Nominatim:** används bara när du själv söker efter en adress för att flytta en plats.
 - **Platsers webbplatser:** hämtas ibland för att kontrollera föreslagna länkar.
+- **GitHub:** WPI hämtar listan med standardservices per verksamhetstyp (`profiles/services.json`) från det här repot, högst en gång per dygn. Inga uppgifter skickas.
 - Inget skickas till utvecklaren.

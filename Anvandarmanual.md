@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.4 · uppdaterad 2026-12-04 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.6 · uppdaterad 2026-12-07 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.4 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.6 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -55,7 +55,7 @@ Längre ner finns delar som du sällan behöver:
 
 - **Granska med AI** använder en egen AI-server. Den kräver en serveradress och behövs inte för granskning med ChatGPT och Gemini. Här finns också fältet **Officiell butikssida**, där du kan klistra in platsens egen webbsida som stöd för Gemini.
 - **Manuell import** låter dig kopiera frågan, ställa den själv i valfri AI-tjänst och klistra in svaret. Du kan också klistra in annan text om platsen, till exempel svaret från en annan AI-tjänst, text från en webbsida eller egna anteckningar. Gemini tolkar då texten utan webbsökning, och förslagen visas i kolumnen Manuell.
-- **Avancerat och felsökning** innehåller **Flytta plats** (skapar en osparad kopia på ny plats, den gamla ändras inte), export av rapport och JSON samt **Diagnostik**.
+- **Avancerat och felsökning** innehåller **Flytta plats** (skapar en osparad kopia på ny plats, den gamla ändras inte), **Servicesprofiler** (se avsnittet om servicesprofiler), export av rapport och JSON samt **Diagnostik**.
 
 Raden längst ner påminner om grundregeln: *ändrar endast lokalt i WME · du sparar själv*. Här visas också status och pågående granskningar.
 
@@ -87,7 +87,7 @@ Raden direkt ovanför tabellen förklarar färgerna med samma rutor som i tabell
 
 - **Redigerad:** när platsen senast ändrades i WME.
 - **Start, GPT, Gemini, Tid:** starta en granskning, AI:ns läge och hur länge granskningen tagit sedan du klickade.
-- **Kat., Adress, Beskr., Provider, Webb, Tel., Services, Tider:** 🟩 ifyllt, 🟨 kontrollera, 🟥 saknas eller ogiltigt. Rutorna uppdateras direkt när platsen ändras, även innan du sparat.
+- **Kat., Adress, Beskr., Provider, Webb, Tel., Services, Tider:** 🟩 ifyllt, 🟨 kontrollera, 🟥 saknas eller ogiltigt. Rutorna uppdateras direkt när platsen ändras, även innan du sparat. Services blir gul när en service saknas som enligt servicesprofilen alltid gäller för verksamhetstypen, till exempel Toalett för en restaurang.
 
 **Filter:** välj kategorier, dölj platser där alla WME-fält är ifyllda (även om ett AI-svar inte är markerat), eller dölj platser som redigerats de senaste dagarna. **Läs om kartvyn** hämtar platserna på nytt efter att du flyttat kartan.
 
@@ -125,6 +125,8 @@ Har du använt Manuell import visas också kolumnen **Manuell**, med samma ikone
 - **saknas / tomt** i WME-kolumnen: fältet är tomt i WME.
 - **ej verifierat:** AI:n hittade ingen källa för fältet.
 - **Manuell kontroll** under ett värde: AI:n är osäker. Kontrollera själv innan du använder förslaget.
+- **enligt profil** under ett Services-förslag: services som WPI lagt till från servicesprofilen, eftersom AI:n inte föreslog dem. Kontrollera att de stämmer för platsen.
+- **Lång beskrivning:** håll musen över texten för att se hela, eller klicka på texten för att fälla ut den. Klicka igen för att fälla ihop.
 
 **Kolumnen ↔** jämför ChatGPT med Gemini: **=** samma uppgift, **≠** olika uppgifter, **–** går inte att jämföra.
 
@@ -159,7 +161,19 @@ Du bestämmer vilka förslag som förs in, och du sparar alltid själv med WME:s
 
 Vill du ångra innan du sparat använder du WME:s ångra-knapp som vanligt. För laddstationer lägger **✎** in laddaren i WME:s formulär för nya laddare. Importerade laddare är låsta i WME och kan inte ändras av WPI. Saknar platsen adress helt i WME använder WPI kartområdets län och land när gata, husnummer eller ort läggs in.
 
+**Lägg in alla.** Under varje AI-kolumn finns **Lägg in alla**, som lägger in alla den AI:ns förslag på en gång. Rader med förslag har en kryssruta till höger om fältnamnet. Bocka ur de fält du inte vill ha med: raden blir grå och knappen visar **Lägg in valda** med antalet fält. Valen gäller tills du väljer en annan plats.
+
 **Redigera själv.** Klicka på **Redigera** under tabellen. Alla WME-fält blir redigerbara på en gång, och fält du ändrar blir blå. ✎ vid ett AI-förslag fyller då i fältet i stället för att lägga in värdet direkt, så att du kan justera det. Klicka **Lägg in i WME** för att föra in de ändrade fälten, eller **Avbryt**. Det du har skrivit ligger kvar om ett AI-svar kommer in under tiden.
+
+## Servicesprofiler
+
+Servicesprofilerna talar om vilka services som normalt alltid finns för en verksamhetstyp eller kedja, till exempel Betalkort och Toalett för en restaurang. De gör att förslagen på Services blir mer lika mellan platserna.
+
+- **Var de finns:** i ett delat Google-ark som utvecklaren och testarna redigerar. Länken får du av utvecklaren. Varje rad är en verksamhetstyp med WME-kategorier och eventuella namnmönster. Fliken Kedjor har egna rader för kedjor, till exempel McDonald's.
+- **Alltid, Ofta och tomt:** Alltid används av WPI. Ofta sparas i arket men används inte just nu. En tom ruta betyder att servicen bara föreslås när en källa visar den.
+- **Så används de:** profilen skickas med i frågan till AI:n. Missar AI:n en Alltid-service utan att ha tagit ställning mot den, lägger WPI till den i förslaget, märkt *enligt profil*. Det AI:n hittar med källor går alltid före profilen.
+- **Vilken profil en plats får:** en kedja som matchar namnet går först. Annars en verksamhetstyp där namnet innehåller något av namnmönstren, till exempel *pizz* för Pizzeria, och sist en verksamhetstyp som matchar platsens kategori.
+- **När ändringar gäller:** när utvecklaren har synkat arket till projektsidan. WPI hämtar listan en gång per dygn. Under **Avancerat och felsökning → Servicesprofiler** ser du vilken lista som används och när den synkades, och **Hämta nu** hämtar den direkt.
 
 ## Inställningar
 
@@ -196,6 +210,7 @@ Meddelanden som kräver att du gör något visas i rött i panelen och i kartöv
 | ChatGPT-fliken stängdes innan svaret kom. | Starta om GPT-granskningen. |
 | Adressen i Officiell butikssida kan inte användas. | Skriv en hel adress, till exempel https://exempel.se, eller töm fältet. |
 | Platsen saknar adress i WME och WPI hittade inget län eller land för kartområdet. | Lägg in orten i WME först och prova sedan igen. |
+| Servicesprofilerna kunde inte hämtas. | Inget du behöver göra. WPI använder den senast hämtade listan eller den som följer med skriptet. Prova **Hämta nu** senare. |
 
 Användningsgränserna nås oftast med gratiskonton, efter många frågor samma dag. Den andra AI:n fortsätter som vanligt så länge gränsen gäller.
 
