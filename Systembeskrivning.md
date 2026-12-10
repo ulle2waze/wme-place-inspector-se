@@ -1,12 +1,12 @@
 # WPI – System- och processbeskrivning
 
-Version 0.18.6 · uppdaterad 2026-12-07 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.9 · uppdaterad 2026-12-10 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Syfte och omfattning
 
-Dokumentet beskriver hur WPI 0.18.6 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
+Dokumentet beskriver hur WPI 0.18.9 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
 
-WPI är ett Tampermonkey-skript i en enda fil, cirka 10 400 rader och 500 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.4. Mätvärdena står i avsnittet om mätresultat.
+WPI är ett Tampermonkey-skript i en enda fil, cirka 10 500 rader och 500 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.4. Mätvärdena står i avsnittet om mätresultat.
 
 ## Arkitektur
 
@@ -34,7 +34,7 @@ En granskning går från Start i WME, via en Gemini- och en ChatGPT-flik, tillba
 5. **GPT-jobb.** WME håller jobbet enligt GPT-startläget, tilldelar sedan en GPT-bana och öppnar eller återanvänder dess ChatGPT-flik. Fliken väntar tills sidan är klar, kontrollerar att användaren är inloggad, slår på och bekräftar tillfällig chatt, fyller i, kontrollerar och skickar. Frågan räknas som skickad när skrivfältet tömts och svaret börjat skrivas.
 6. **Svaren.** Gemini-fliken väntar tills svarstexten varit oförändrad en tid, läser JSON-blocket, lagar det eller ställer en rättningsfråga, och skriver svaret till GM-lagringen. Saknar svaret källor skriver fliken i stället statusen requeue: WME stänger fliken och ställer jobbet sist i Gemini-kön för ett nytt försök, en gång. ChatGPT-fliken läser svaret från ChatGPT:s eget svarsflöde eller från sidan.
 7. **Import.** WME får svaren via lyssnare på GM-lagringen och regelbunden kontroll: var 500:e ms för GPT och var 1,5 s för Gemini. Svaret valideras, plats-ID kontrolleras och Geminis webbplatsförslag provas. Sedan visas jämförelsetabellen och rutorna blir gröna.
-8. **Användaren.** Förslag förs in lokalt i WME med ✎ och sparas av användaren. När WPI ser att ändringarna sparats blir rutorna svarta. Kartöversiktens fältrutor ritas om när en plats ändras (wme-data-model-objects-changed) och efter varje inläggning från WPI. Saknar platsen adress helt används kartområdets län och land (getTopState, getTopCountry). Med Redigera blir hela WME-kolumnen redigerbar, och bara ändrade fält läggs in (wme-edit-applied). *Lägg in alla* hoppar över fält som användaren bockat ur; valen gäller den markerade platsen och nollställs vid platsbyte (0.18.6).
+8. **Användaren.** Förslag förs in lokalt i WME med ✎ och sparas av användaren. När WPI ser att ändringarna sparats blir rutorna svarta. Kartöversiktens fältrutor ritas om när en plats ändras (wme-data-model-objects-changed) och efter varje inläggning från WPI. Saknar platsen adress helt används kartområdets län och land (getTopState, getTopCountry). Med Redigera blir hela WME-kolumnen redigerbar, och bara ändrade fält läggs in (wme-edit-applied). *Lägg in alla* hoppar över fält som användaren bockat ur; valen gäller den markerade platsen och nollställs vid platsbyte (0.18.6). Adressrader där en AI föreslår ett annat värde än WME, och en service provider vars gata eller husnummer skiljer sig från WME, visas ljusröda (0.18.7). Postorten jämförs inte, den nämns bara vid hovring. *Flytta plats* kan radera den gamla platsen: behörigheten kontrolleras med `hasPermissions` innan kopian skapas, och raderingen görs med `deleteVenue` efter kopian. Är den gamla platsen inte inläst centreras kartan på den och raderingen görs där (0.18.7).
 
 Om ett steg misslyckas stoppar jobbet med ett meddelande i stället för att gå vidare, se Krav och skydd.
 
@@ -78,7 +78,7 @@ Två krav får aldrig brytas: tillfällig chatt ska vara bekräftad innan en fr�
 | Skydd | Hur det fungerar | Diagnoshändelse |
 | --- | --- | --- |
 | Tillfällig chatt alltid | Valet att stänga av tillfälliga chattar och den äldre direktfrågan till Gemini är borttagna (0.17.31). | – |
-| Bekräftad tillfällig chatt | Gemini: ett enda klick, sedan bekräftelse via knappens läge eller sidans välkomsttext inom 8 s. Kontrolleras igen direkt före första sändningen. Saknas bekräftelse skickas ingen fråga. | `gemini-temporary-confirmed`, `gemini-temporary-unconfirmed` |
+| Bekräftad tillfällig chatt | Gemini: ett enda klick, sedan bekräftelse via knappens läge eller sidans välkomsttext inom 8 s. Välkomsttexten godtas på svenska och engelska: texten om att chattarna inte visas i historiken plus rubriken, lagringstiden eller texten om AI-träning. Gemini bytte till engelsk text med ny lydelse den 10 december 2026, vilket stoppade alla Gemini-granskningar tills 0.18.9 (`temporary-text-2026-12` i simuleringen). Kontrolleras igen direkt före första sändningen. Saknas bekräftelse skickas ingen fråga. | `gemini-temporary-confirmed`, `gemini-temporary-unconfirmed` |
 | Läget före följd- och rättningsfrågor | Loggas men spärrar ännu inte, tills loggarna visar att kontrollen är pålitlig mitt i ett samtal. | `gemini-temporary-recheck` |
 | Rätt plats-ID | Svaret måste innehålla platsens ID. Annars importeras det inte. | – |
 | Frågan som syns är WPI:s | Efter sändning jämförs frågan i chatten med den skickade texten. Avviker den används svaret inte. | `gemini-send-confirmed` |
@@ -109,8 +109,8 @@ Servicesprofilerna anger vilka services som normalt alltid finns för en verksam
 **Matchning.** Namn och mönster jämförs utan versaler, diakritiska tecken och apostrofer. En kedja vars mönster finns i platsens namn går först. Därefter en verksamhetstyp som har en av platsens kategorier och vars namnmönster finns i namnet. En typ utan kategorier matchas bara på namn, till exempel Systembolaget. Sist en typ utan mönster som har en av platsens kategorier, i arkets ordning.
 
 **Användning.** Bara Alltid används i dagsläget; Ofta följer med i filen men skickas inte till AI:n.
-- *Frågan:* profilens Alltid-services och kommentar ersätter de tidigare hårdkodade reglerna om Betalkort, Toalett och vårdmottagningar. AI:n ska föreslå dem när de saknas i WME, med manuell kontroll om källa saknas och inget talar emot dem. Övriga services bara med källa. Platser utan profil får de tidigare reglerna.
-- *Påfyllning:* saknas en Alltid-service i både WME och AI:ns förslag lägger WPI till den i förslaget, märkt *enligt profil*. Det görs inte om AI:n nämnt servicen i sin förklaring till Services, inte för Betalkort när förklaringen säger att kort inte tas, och inte i kolumnen Manuell. AI:ns förslag ändras eller tas aldrig bort.
+- *Frågan:* profilens Alltid-services och kommentar ersätter de tidigare hårdkodade reglerna om Betalkort, Toalett och vårdmottagningar. Från 0.18.7 ska AI:n bara föreslå services som en källa visar och skriva i förklaringen om något talar emot profilen. Förslag utan källa visas inte för platser med profil. Platser utan profil får de tidigare reglerna.
+- *Påfyllning:* saknas en Alltid-service i både WME och AI:ns visade förslag lägger WPI till den. Förslaget har tre delar: WME:s services, AI:ns källbelagda tillägg i källans färg och profilens tillägg på en egen rad i grått med plustecken. ↔ jämför bara WME:s och AI:ns delar (`aiText`). Services som AI:n bara gissade på utan källa fylls på från profilen. Det görs inte om AI:n nämnt servicen i sin förklaring till Services utan att föreslå den, inte för Betalkort när förklaringen säger att kort inte tas, och inte i kolumnen Manuell. AI:ns förslag ändras eller tas aldrig bort.
 - *Kartöversikten och granskningen:* Services blir gul när en Alltid-service saknas i WME, och den lokala granskningen får fyndet *saknar enligt profil*. Tomma Services flaggas även för kategorier som tidigare inte räknades som kundbesöksverksamhet, om profilen har Alltid-services.
 
 ## Svarsformat och validering
@@ -142,7 +142,7 @@ AI:n svarar med ett kompakt JSON-objekt som WPI expanderar, lagar om det går oc
 
 **Kontroller vid import.** Svaret måste ha rätt plats-ID. Alla källadresser passerar `safeUrl` och måste vara https till en publik adress. Ett nytt webbplatsförslag från Gemini hämtas och underkänns om sidan är en felsida eller omdirigeras till en annan sida (`gemini-website-check-passed`, `-failed`).
 
-**Manuell import.** WPI-JSON importeras direkt. Annan text skickas som ett eget Gemini-jobb (`purpose: pasted-text`) med en fråga som förbjuder webbsökning (`pastedTextPrompt`). Svaret kontrolleras som vanligt och läggs i kolumnen Manuell. Arbetsfliken frågar inte om när ett sådant svar saknar källor, och jobbet syns inte i kartöversikten. Har Gemini nått sin användningsgräns, nu eller under de senaste tre timmarna, tolkar ChatGPT texten i stället.
+**Manuell import.** Ligger direkt efter Flytta plats (0.18.7). WPI-JSON importeras direkt. *Rensa* tömmer bara textrutan och kolumnen Manuell, och *Kopiera WPI-frågan* kopierar frågan för en annan AI-tjänst. Annan text skickas som ett eget Gemini-jobb (`purpose: pasted-text`) med en fråga som förbjuder webbsökning (`pastedTextPrompt`). Svaret kontrolleras som vanligt och läggs i kolumnen Manuell. Arbetsfliken frågar inte om när ett sådant svar saknar källor, och jobbet syns inte i kartöversikten. Har Gemini nått sin användningsgräns, nu eller under de senaste tre timmarna, tolkar ChatGPT texten i stället.
 
 ## Mätresultat som styr konstruktionen
 
@@ -193,7 +193,7 @@ Sedan 0.18.1–0.18.3 även `gemini-no-sources`, `gemini-requeued`, `gemini-usag
 
 Från 0.18.4 även `map-start-read` (inläsningstid per plats), `map-select-deferred`, `map-select-resumed`, `wme-edit-opened`, `wme-edit-applied`, `pasted-text-start` och `pasted-text-fallback-gpt`.
 
-Från 0.18.6 även `profiles-loaded` (antal typer och kedjor, synkdatum) och `profiles-failed` (orsak och vilken kopia som används).
+Från 0.18.6 även `profiles-loaded` (antal typer och kedjor, synkdatum) och `profiles-failed` (orsak och vilken kopia som används). Från 0.18.7 även `move-old-deleted` och `move-old-delete-failed`. Från 0.18.9 innehåller `gemini-temporary-unconfirmed` även `enRetention` och `training`.
 
 ## Test och kvalitetssäkring
 
@@ -203,7 +203,7 @@ Varje version provas först automatiskt mot föregående version och sedan på r
 
 | Test | Vad det provar |
 | --- | --- |
-| `gemini-sim.js` + `loop.sh` | Gemini-arbetaren mot en simulerad Gemini-sida i 43 scenarier: missade klick, tillfällig chatt som inte slås på, trasig JSON, rättningsfrågor, väntan på GPT, långsam sida och omladdningar |
+| `gemini-sim.js` + `loop.sh` | Gemini-arbetaren mot en simulerad Gemini-sida i 46 scenarier, varav tre med Geminis välkomsttext för tillfällig chatt (ny engelsk, äldre svensk och bara rubriken): missade klick, tillfällig chatt som inte slås på, trasig JSON, rättningsfrågor, väntan på GPT, långsam sida och omladdningar |
 | `wme-smoke.js` | Att panelen laddas i WME utan fel |
 | `wme-check.js` | Gemini-köns regler för när nästa flik får öppnas |
 | `wme-hold-check.js` | Startkön, GPT-startlägena och räknarna per WME-flik |
@@ -216,6 +216,9 @@ Varje version provas först automatiskt mot föregående version och sedan på r
 | `v184-check.js` | Startkön med uppskjutet platsval, redigering av hela WME-kolumnen och tolkning av inklistrad text |
 | `v185-check.js` | Öppettider med ensiffrig timme (7:00) godtas i granskningen och kartöversikten |
 | `v186-check.js` | Servicesprofiler i WME-läge: hämtning, fråga, påfyllning, gul ruta, kryssrutor vid Lägg in alla och utfällbar beskrivning |
+| `v187-check.js` | Ljusröda adressrader och service providers med annan adress än WME |
+| `v187-services-check.js` | Services i tre delar, ↔ på AI:ns egna fynd, Manuell import efter Flytta plats och Rensa som bara rör kolumnen Manuell |
+| `v187-move-check.js` | Flytta plats med radering: behörighet före kopian, radering när den gamla platsen inte är inläst och misslyckad radering |
 | `profile-check.js` | Profilmatchning, saknade Alltid-services, frågeregeln och valet mellan inbyggd kopia, sparad kopia och hämtad fil |
 | `wme-edit-smoke.js`, `wme-pasted-smoke.js` | WPI i WME-läge med en SDK-attrapp: redigering och inläggning, samt manuell import av fritext till kolumnen Manuell |
 
@@ -250,7 +253,7 @@ Varje ändring som lämnas ut får ett nytt versionsnummer, och ingen version l�
 
 ## Kända begränsningar och öppna punkter
 
-Inga kända fel finns i 0.18.6, men några beslut och städningar återstår.
+Inga kända fel finns i 0.18.9, men några beslut och städningar återstår.
 
 **Beslut som behövs**
 
