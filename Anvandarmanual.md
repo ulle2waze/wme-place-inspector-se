@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.9 · uppdaterad 2026-12-10 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.10 · uppdaterad 2026-12-11 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.9 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.10 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -49,7 +49,7 @@ Panelen visas i WME när skriptet är installerat. Dra i rubriken för att flytt
 | **▦** | Öppnar kartöversikten, se avsnittet om kartöversikten nedan. |
 | **−** | Minimerar panelen. |
 
-Under rubriken visar panelen den markerade platsen och, efter en granskning, jämförelsetabellen. Har du granskat flera platser väljer du mellan dem i listan **Granskade platser**.
+Under rubriken visar panelen den markerade platsen och, efter en granskning, jämförelsetabellen. Listan **Granskade platser** innehåller de platser du har granskat med GPT eller Gemini, eller importerat manuellt, sedan du laddade WME. Den visas när det finns en annan granskad plats än den som är markerad. Välj en plats i listan för att gå tillbaka till den och dess svar.
 
 Under tabellen finns delar som du använder ibland:
 

@@ -1,10 +1,10 @@
 # WPI – System- och processbeskrivning
 
-Version 0.18.9 · uppdaterad 2026-12-10 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.10 · uppdaterad 2026-12-11 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Syfte och omfattning
 
-Dokumentet beskriver hur WPI 0.18.9 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
+Dokumentet beskriver hur WPI 0.18.10 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
 
 WPI är ett Tampermonkey-skript i en enda fil, cirka 10 500 rader och 500 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.4. Mätvärdena står i avsnittet om mätresultat.
 
@@ -34,7 +34,7 @@ En granskning går från Start i WME, via en Gemini- och en ChatGPT-flik, tillba
 5. **GPT-jobb.** WME håller jobbet enligt GPT-startläget, tilldelar sedan en GPT-bana och öppnar eller återanvänder dess ChatGPT-flik. Fliken väntar tills sidan är klar, kontrollerar att användaren är inloggad, slår på och bekräftar tillfällig chatt, fyller i, kontrollerar och skickar. Frågan räknas som skickad när skrivfältet tömts och svaret börjat skrivas.
 6. **Svaren.** Gemini-fliken väntar tills svarstexten varit oförändrad en tid, läser JSON-blocket, lagar det eller ställer en rättningsfråga, och skriver svaret till GM-lagringen. Saknar svaret källor skriver fliken i stället statusen requeue: WME stänger fliken och ställer jobbet sist i Gemini-kön för ett nytt försök, en gång. ChatGPT-fliken läser svaret från ChatGPT:s eget svarsflöde eller från sidan.
 7. **Import.** WME får svaren via lyssnare på GM-lagringen och regelbunden kontroll: var 500:e ms för GPT och var 1,5 s för Gemini. Svaret valideras, plats-ID kontrolleras och Geminis webbplatsförslag provas. Sedan visas jämförelsetabellen och rutorna blir gröna.
-8. **Användaren.** Förslag förs in lokalt i WME med ✎ och sparas av användaren. När WPI ser att ändringarna sparats blir rutorna svarta. Kartöversiktens fältrutor ritas om när en plats ändras (wme-data-model-objects-changed) och efter varje inläggning från WPI. Saknar platsen adress helt används kartområdets län och land (getTopState, getTopCountry). Med Redigera blir hela WME-kolumnen redigerbar, och bara ändrade fält läggs in (wme-edit-applied). *Lägg in alla* hoppar över fält som användaren bockat ur; valen gäller den markerade platsen och nollställs vid platsbyte (0.18.6). Adressrader där en AI föreslår ett annat värde än WME, och en service provider vars gata eller husnummer skiljer sig från WME, visas ljusröda (0.18.7). Postorten jämförs inte, den nämns bara vid hovring. *Flytta plats* kan radera den gamla platsen: behörigheten kontrolleras med `hasPermissions` innan kopian skapas, och raderingen görs med `deleteVenue` efter kopian. Är den gamla platsen inte inläst centreras kartan på den och raderingen görs där (0.18.7).
+8. **Användaren.** Förslag förs in lokalt i WME med ✎ och sparas av användaren. När WPI ser att ändringarna sparats blir rutorna svarta. Kartöversiktens fältrutor ritas om när en plats ändras (wme-data-model-objects-changed) och efter varje inläggning från WPI. Saknar platsen adress helt används kartområdets län och land (getTopState, getTopCountry). Med Redigera blir hela WME-kolumnen redigerbar, och bara ändrade fält läggs in (wme-edit-applied). *Lägg in alla* hoppar över fält som användaren bockat ur; valen gäller den markerade platsen och nollställs vid platsbyte (0.18.6). Adressrader där en AI föreslår ett annat värde än WME, och en service provider vars gata eller husnummer skiljer sig från WME, visas ljusröda (0.18.7). Postorten jämförs inte, den nämns bara vid hovring. *Flytta plats* kan radera den gamla platsen: behörigheten kontrolleras med `hasPermissions` innan kopian skapas, och raderingen görs med `deleteVenue` efter kopian. Är den gamla platsen inte inläst centreras kartan på den och raderingen görs där (0.18.7). Listan *Granskade platser* innehåller alla platser som har ett GPT- eller Gemini-jobb eller ett sparat svar (GPT, Gemini eller Manuell) under sessionen, och visas när det finns en annan sådan plats än den markerade. Före 0.18.10 byggdes listan bara av GPT-jobben, så platser som granskats med Gemini saknades.
 
 Om ett steg misslyckas stoppar jobbet med ett meddelande i stället för att gå vidare, se Krav och skydd.
 
@@ -219,6 +219,7 @@ Varje version provas först automatiskt mot föregående version och sedan på r
 | `v187-check.js` | Ljusröda adressrader och service providers med annan adress än WME |
 | `v187-services-check.js` | Services i tre delar, ↔ på AI:ns egna fynd, Manuell import efter Flytta plats och Rensa som bara rör kolumnen Manuell |
 | `v187-move-check.js` | Flytta plats med radering: behörighet före kopian, radering när den gamla platsen inte är inläst och misslyckad radering |
+| `v1810-check.js` | Granskade platser: Gemini-platser kommer med, listan visas när en annan granskad plats finns och valet visar platsens svar igen |
 | `profile-check.js` | Profilmatchning, saknade Alltid-services, frågeregeln och valet mellan inbyggd kopia, sparad kopia och hämtad fil |
 | `wme-edit-smoke.js`, `wme-pasted-smoke.js` | WPI i WME-läge med en SDK-attrapp: redigering och inläggning, samt manuell import av fritext till kolumnen Manuell |
 
@@ -253,7 +254,7 @@ Varje ändring som lämnas ut får ett nytt versionsnummer, och ingen version l�
 
 ## Kända begränsningar och öppna punkter
 
-Inga kända fel finns i 0.18.9, men några beslut och städningar återstår.
+Inga kända fel finns i 0.18.10, men några beslut och städningar återstår.
 
 **Beslut som behövs**
 

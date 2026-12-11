@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.9
+// @version      0.18.10
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -33,7 +33,7 @@
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.9';
+const WPI_DIAG_VERSION='0.18.10';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -2808,7 +2808,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.9', host=unsafeWindow;
+const VERSION='0.18.10', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).
@@ -9253,19 +9253,33 @@ async function writeProposalToWme(key,options={}){
  const gptReviewStatus=el('gpt-reviews');
  const gptPlaceSelect=el('review-place');
  let gptPlaceOptions=[],switchingGptPlace=false;
+ // Granskade platser (0.18.10): alla platser som granskats med GPT eller Gemini, eller fått en
+ // manuell import, under sessionen. Före 0.18.10 räknades bara GPT-jobben, så en plats som bara
+ // granskats med Gemini kom aldrig med, och avslutade GPT-jobb föll bort efter fem nya.
+ const reviewedPlaces=new Map();
+ const rememberReviewedPlace=(id,name)=>{
+  id=String(id||'');
+  if(!id)return;
+  const known=reviewedPlaces.get(id);
+  if(known&&(!name||known===name))return;
+  let fallback=known||'';
+  if(!name&&!fallback){try{fallback=String(sdk.DataModel.Venues.getById({venueId:id})?.name||'');}catch(_){}}
+  reviewedPlaces.set(id,String(name||fallback||id));
+ };
  function showChatgptPlaces(){
-  const jobsByPlace=new Map();
-  for(const job of chatgptReviews.values())jobsByPlace.set(job.placeId,job);
+  for(const job of chatgptReviews.values())rememberReviewedPlace(job.placeId,job.placeName);
+  try{for(const job of geminiReviews.values())rememberReviewedPlace(job.placeId,job.placeName);}catch(_){}
+  for(const map of [chatgptResults,geminiResults,manualResults])for(const id of map.keys())rememberReviewedPlace(id,'');
   const selectedId=String(current?.place?.id||'');
-  const places=[...jobsByPlace.values()];
-  el('place-switch').hidden=places.length<2;
-  const placeholder={placeId:'',placeName:'Välj granskad plats'};
-  const options=[placeholder,...places].map(({placeId,placeName})=>[placeId,placeName]);
+  const places=[...reviewedPlaces].filter(([id])=>!deletedMapVenueIds.has(id));
+  // Listan visas när det finns en annan granskad plats att byta till.
+  el('place-switch').hidden=!places.some(([id])=>id!==selectedId);
+  const options=[['','Välj granskad plats'],...places];
   if(JSON.stringify(options)!==JSON.stringify(gptPlaceOptions)){
    gptPlaceOptions=options;
    gptPlaceSelect.replaceChildren(...options.map(([id,name])=>new Option(name,id)));
   }
-  gptPlaceSelect.value=jobsByPlace.has(selectedId)?selectedId:'';
+  gptPlaceSelect.value=places.some(([id])=>id===selectedId)?selectedId:'';
  }
  gptPlaceSelect.onchange=async()=>{
   const id=gptPlaceSelect.value;
@@ -9760,6 +9774,7 @@ async function writeProposalToWme(key,options={}){
    rememberGeminiReviews();
    if(!pastedText)mapGeminiReviews.set(placeId,review);
    watchGeminiReview(review);
+   showChatgptPlaces();
    if(legacy)openGeminiReviewTab(review);
    else launchNextGeminiReview();
    if(review.state==='error'){note(review.message);return;}
@@ -10243,6 +10258,7 @@ async function writeProposalToWme(key,options={}){
    const target=active.target||'gemini';
    importAiResultObject(verified,target,{sourceFetchFailed:!!answer.sourceFailure});
    (target==='manual'?manualResults:geminiResults).set(active.placeId,current.ai);
+   showChatgptPlaces();
    wpiDiag('gemini-import-completed',{sourceFetchFailed:!!answer.sourceFailure,noSources:!!answer.noSources,
     ...(active.purpose?{purpose:active.purpose}:{}),...wpiAnswerStats(verified)},active.token);
    note(target==='manual'?'Den inklistrade texten är tolkad. Förslagen visas i kolumnen Manuell.':
