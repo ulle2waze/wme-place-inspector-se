@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.15
+// @version      0.18.19
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -33,7 +33,7 @@
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.15';
+const WPI_DIAG_VERSION='0.18.19';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -2863,7 +2863,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.15', host=unsafeWindow;
+const VERSION='0.18.19', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).
@@ -8290,7 +8290,26 @@ async function writeProposalToWme(key,options={}){
 
   const prefs=loadMapStatusPrefs();
 
+  // Filterraden får egna regler (0.18.17). WME:s CSS gör label fetstil med marginal under och
+  // ger select större text, så rutorna och texterna hamnade på olika höjd och i olika stil.
   ov.innerHTML=`
+   <style>
+    #wpi-map-status-filters>label,#wpi-map-status-filters>span,#wpi-map-status-filters>span>span{
+     font:400 11px/24px Arial,sans-serif!important;margin:0!important;padding:0!important;height:24px;display:flex;align-items:center}
+    #wpi-map-status-filters select,#wpi-map-status-filters>details>summary{
+     height:24px!important;min-height:0!important;box-sizing:border-box!important;margin:0!important;padding:0 6px!important;
+     font:400 11px Arial,sans-serif!important;line-height:normal!important;color:#202124!important;
+     border:1px solid #aab4b9!important;border-radius:4px!important;background-color:#fff!important}
+    #wpi-map-status-filters select:disabled{color:#8a969c!important;background-color:#f3f5f6!important}
+    #wpi-map-status-filters>label>input[type=checkbox]{margin:0!important;width:13px;height:13px;flex:0 0 auto}
+    #wpi-map-status-filters>button{height:24px!important;min-height:0!important;box-sizing:border-box!important;margin:0!important;padding:0 9px!important;
+     font:400 11px Arial,sans-serif!important;line-height:normal!important;color:#202124!important;white-space:nowrap;
+     border:1px solid #8d9aa1!important;border-radius:4px!important;background:#fff!important;cursor:pointer}
+    #wpi-map-status-filters>button:disabled{color:#8a969c!important;background:#f3f5f6!important;border-color:#c3cbcf!important;cursor:default}
+    #wpi-map-status-filters>button[data-running="1"]{border-color:#3d7cc9!important;color:#1d4f8f!important}
+    #wpi-map-status-table [data-map-row-excluded="1"]>:not(:first-child){opacity:.42}
+    #wpi-map-status-table input[type=checkbox]{margin:0;width:13px;height:13px;cursor:pointer}
+   </style>
    <div style="background:#f3f5f6;border-bottom:1px solid #c9d0d4">
     <div id="wpi-map-status-header" style="display:flex;align-items:center;gap:9px;padding:7px 10px;cursor:move;touch-action:none;user-select:none">
      <b style="font-size:14px" title="Dra för att flytta översikten">WPI – status på kartan</b>
@@ -8312,15 +8331,18 @@ async function writeProposalToWme(key,options={}){
      <label style="display:flex;align-items:center;gap:4px;white-space:nowrap">
       <input id="wpi-map-status-hide-complete" type="checkbox"${prefs.hideComplete?' checked':''}> Dölj kompletta
      </label>
-     <label style="display:flex;align-items:center;gap:4px;white-space:nowrap">
-      <input id="wpi-map-status-hide-recent" type="checkbox"${prefs.hideRecent?' checked':''}> Dölj redigerade senaste
-      <select id="wpi-map-status-recent-days" aria-label="Antal dagar att dölja" style="height:25px;box-sizing:border-box;padding:0 4px"${prefs.hideRecent?'':' disabled'}>
-       ${[1,2,3,7,14,30].map(days=>`<option value="${days}"${prefs.recentDays===days?' selected':''}>${days}</option>`).join('')}
-      </select> dagar
-     </label>
+     <span style="display:flex;align-items:center;gap:4px;white-space:nowrap" title="Filtrera på platsens senaste redigering i WME. Äldre än: platser som inte har redigerats under perioden. Senaste: bara platser som har redigerats under perioden.">Redigerade
+      <select id="wpi-map-status-recent-mode" aria-label="Filtrera på senaste redigering" style="height:25px;box-sizing:border-box;padding:0 4px">
+       ${[['all','alla'],['older','äldre än'],['recent','senaste']].map(([value,text])=>`<option value="${value}"${prefs.recentMode===value?' selected':''}>${text}</option>`).join('')}
+      </select>
+      <select id="wpi-map-status-recent-days" aria-label="Antal dagar" style="height:25px;box-sizing:border-box;padding:0 4px"${prefs.recentMode==='all'?' disabled':''}>
+       ${MAP_STATUS_RECENT_DAYS.map(days=>`<option value="${days}"${prefs.recentDays===days?' selected':''}>${days}</option>`).join('')}
+      </select><span id="wpi-map-status-recent-unit" style="${prefs.recentMode==='all'?'opacity:.45':''}">dagar</span>
+     </span>
      <label style="display:flex;align-items:center;gap:4px;white-space:nowrap">Granska med
       <select id="wpi-map-review-mode" style="height:25px;box-sizing:border-box;padding:0 5px"><option value="gpt">GPT</option><option value="gemini">Gemini</option><option value="both">Båda</option></select>
      </label>
+     <button id="wpi-map-batch" type="button">Granska alla</button>
      <span id="wpi-map-gpt-message" role="status" style="color:#52616b"></span>
     </div>
     <div id="wpi-map-status-legend" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 18px;padding:0 10px 7px;font-size:11px;color:#52616b">
@@ -8337,7 +8359,10 @@ async function writeProposalToWme(key,options={}){
    mapReviewMode=modeSelect.value;
    GM_setValue('wpi-map-review-mode',mapReviewMode);
    updateMapGptStatus();
+   updateMapBatchUi();
   };
+  ov.querySelector('#wpi-map-batch').onclick=()=>mapBatch?
+   stopMapBatch('Omgången stoppades. Granskningar som redan har startat blir klara.'):startMapBatch();
   setupMapStatusWindow(ov);
 
   const catHost=ov.querySelector('#wpi-map-status-categories');
@@ -8371,8 +8396,10 @@ async function writeProposalToWme(key,options={}){
   };
 
   ov.querySelector('#wpi-map-status-hide-complete').onchange=renderMapStatus;
-  ov.querySelector('#wpi-map-status-hide-recent').onchange=event=>{
-   ov.querySelector('#wpi-map-status-recent-days').disabled=!event.target.checked;
+  ov.querySelector('#wpi-map-status-recent-mode').onchange=event=>{
+   const all=event.target.value==='all';
+   ov.querySelector('#wpi-map-status-recent-days').disabled=all;
+   ov.querySelector('#wpi-map-status-recent-unit').style.opacity=all?'.45':'';
    renderMapStatus();
   };
   ov.querySelector('#wpi-map-status-recent-days').onchange=renderMapStatus;
@@ -8553,6 +8580,10 @@ async function writeProposalToWme(key,options={}){
 ];
 
  const MAP_STATUS_PREFS_KEY='wpi-map-status-prefs-v3';
+ // Datumfiltret i kartöversikten (0.18.16): alla, äldre än N dagar (som den tidigare kryssrutan
+ // Dölj redigerade senaste) eller bara redigerade de senaste N dagarna.
+ const MAP_STATUS_RECENT_MODES=['all','older','recent'];
+ const MAP_STATUS_RECENT_DAYS=[1,2,3,7,14,30,60,90,180,365];
 
  function loadMapStatusPrefs(){
   let raw=null;
@@ -8565,8 +8596,10 @@ async function writeProposalToWme(key,options={}){
   return {
    categories:savedCats===null ? [...MAP_STATUS_CATEGORY_GROUPS] : savedCats,
    hideComplete:!!raw?.hideComplete,
-   hideRecent:!!raw?.hideRecent,
-   recentDays:[1,2,3,7,14,30].includes(Number(raw?.recentDays))?Number(raw.recentDays):2
+   // Före 0.18.16 fanns bara kryssrutan Dölj redigerade senaste (hideRecent), som motsvarar
+   // äldre än.
+   recentMode:MAP_STATUS_RECENT_MODES.includes(raw?.recentMode)?raw.recentMode:(raw?.hideRecent?'older':'all'),
+   recentDays:MAP_STATUS_RECENT_DAYS.includes(Number(raw?.recentDays))?Number(raw.recentDays):2
   };
  }
 
@@ -8576,9 +8609,11 @@ async function writeProposalToWme(key,options={}){
     .map(String)
     .filter(c=>MAP_STATUS_CATEGORY_GROUPS.includes(c)),
    hideComplete:!!prefs?.hideComplete,
-   hideRecent:!!prefs?.hideRecent,
-   recentDays:[1,2,3,7,14,30].includes(Number(prefs?.recentDays))?Number(prefs.recentDays):2
+   recentMode:MAP_STATUS_RECENT_MODES.includes(prefs?.recentMode)?prefs.recentMode:'all',
+   recentDays:MAP_STATUS_RECENT_DAYS.includes(Number(prefs?.recentDays))?Number(prefs.recentDays):2
   };
+  // hideRecent sparas också, så att en äldre version läser äldre än som förut.
+  safe.hideRecent=safe.recentMode==='older';
   try{GM_setValue(MAP_STATUS_PREFS_KEY,safe);}catch(_){}
   return safe;
  }
@@ -8592,7 +8627,7 @@ async function writeProposalToWme(key,options={}){
   return saveMapStatusPrefs({
    categories,
    hideComplete:!!ov.querySelector('#wpi-map-status-hide-complete')?.checked,
-   hideRecent:!!ov.querySelector('#wpi-map-status-hide-recent')?.checked,
+   recentMode:ov.querySelector('#wpi-map-status-recent-mode')?.value||'all',
    recentDays:Number(ov.querySelector('#wpi-map-status-recent-days')?.value)||2
   });
  }
@@ -8718,7 +8753,7 @@ async function writeProposalToWme(key,options={}){
 
  function renderMapStatus(){
   const ov=ensureMapStatusOverlay();
-  const {hideComplete,hideRecent,recentDays}=saveMapStatusPrefsFromOverlay(ov);
+  const {hideComplete,recentMode,recentDays}=saveMapStatusPrefsFromOverlay(ov);
   updateMapStatusCategorySummary(ov);
   const host=ov.querySelector('#wpi-map-status-table');
   const counter=ov.querySelector('#wpi-map-status-count');
@@ -8750,11 +8785,16 @@ async function writeProposalToWme(key,options={}){
 
   // Datumfiltret ska även gälla AI-svar som ligger kvar som uppföljningsrader.
   // Använd den aktuella WME-platsen när den finns, annars radens sparade ögonblicksbild.
-  const recentDates=hideRecent?recentMapEditDates(recentDays):null;
+  // Med senaste visas bara platser med känt redigeringsdatum inom perioden.
+  const recentDates=recentMode!=='all'?recentMapEditDates(recentDays):null;
+  const keepByEditDate=venue=>{
+   const inPeriod=recentDates.has(mapStatusEditDate(venue).fullDate);
+   return recentMode==='recent'?inPeriod:!inPeriod;
+  };
   if(recentDates){
    pendingReviews=pendingReviews.filter(job=>{
     const venue=visibleVenues.get(String(job.placeId))||job.mapRow?.venue;
-    return !venue||!recentDates.has(mapStatusEditDate(venue).fullDate);
+    return !venue||keepByEditDate(venue);
    });
   }
   const pendingIds=new Set(pendingReviews.map(job=>job.placeId));
@@ -8762,7 +8802,7 @@ async function writeProposalToWme(key,options={}){
   venues=venues.filter(v=>!pendingIds.has(String(v.id)));
   const beforeRowFilters=venues.length;
   if(recentDates){
-   venues=venues.filter(v=>!recentDates.has(mapStatusEditDate(v).fullDate));
+   venues=venues.filter(keepByEditDate);
   }
   // Samma regel som för uppföljningsraderna ovan: bara WME-fälten avgör. Före 0.18.3 visades
   // en rad med enbart gröna fält ändå så länge ett AI-svar inte var markerat.
@@ -8783,7 +8823,7 @@ async function writeProposalToWme(key,options={}){
 
   const categoryFilterActive=selectedCategories.length!==MAP_STATUS_CATEGORY_GROUPS.length;
 
-  counter.textContent=hideComplete||hideRecent
+  counter.textContent=hideComplete||recentDates
    ? `${rows.length} visas av ${beforeRowFilters+pinned.length}`
    : categoryFilterActive
       ? `${venues.length}/${allVenues.length} platser`
@@ -8791,11 +8831,14 @@ async function writeProposalToWme(key,options={}){
 
   if(pinned.length)counter.textContent+=` · ${pinned.length} AI-svar att följa upp`;
 
-  const cols=`minmax(170px,1fr) 58px 42px 48px 48px 48px repeat(${MAP_STATUS_COLUMNS.length},52px)`;
-  const tableMinWidth=170+58+42+3*48+MAP_STATUS_COLUMNS.length*52;
+  // Första kolumnen (0.18.18): kryssrutan som tar med platsen i Granska alla.
+  const cols=`24px minmax(170px,1fr) 58px 42px 48px 48px 48px repeat(${MAP_STATUS_COLUMNS.length},52px)`;
+  const tableMinWidth=24+170+58+42+3*48+MAP_STATUS_COLUMNS.length*52;
+  const batchRowIds=rows.filter(({venue,job})=>!(job&&!visibleVenues.has(String(venue.id)))).map(({venue})=>String(venue.id));
 
   let html=`<div style="display:grid;min-width:${tableMinWidth}px;grid-template-columns:${cols};position:sticky;top:0;z-index:3;background:#fff;border-bottom:1px solid #97a4ac;font-weight:700">
-    <div style="padding:5px 7px">Plats</div>
+    <div style="display:flex;align-items:center;justify-content:center">${batchRowIds.length?`<input type="checkbox" id="wpi-map-batch-all" title="Ta med alla platser i Granska alla" aria-label="Ta med alla platser i Granska alla"${batchRowIds.every(id=>!mapBatchExcluded.has(id))?' checked':''}>`:''}</div>
+    <div style="padding:5px 7px 5px 2px">Plats</div>
     <div style="padding:5px 2px;text-align:center;border-left:1px solid #d4dade;font-size:11px" title="Platsens senaste redigeringsdatum i WME">Redigerad</div>
     <div></div>
     <div style="padding:5px 2px;text-align:center;border-left:1px solid #d4dade">GPT</div>
@@ -8811,9 +8854,11 @@ async function writeProposalToWme(key,options={}){
     const outside=job&&!visibleVenues.has(String(v.id));
     const s=outside?liveMapRowStatus(job):mapStatusForVenue(v);
     const editDate=mapStatusEditDate(v);
-    html+=`<div style="display:grid;min-width:${tableMinWidth}px;grid-template-columns:${cols};align-items:center;border-bottom:1px solid #e2e6e8">
+    const excluded=!outside&&mapBatchExcluded.has(String(v.id));
+    html+=`<div data-map-row="${esc(String(v.id))}" data-map-row-excluded="${excluded?'1':'0'}" style="display:grid;min-width:${tableMinWidth}px;grid-template-columns:${cols};align-items:center;border-bottom:1px solid #e2e6e8">
+      <span style="display:flex;align-items:center;justify-content:center">${outside?'':`<input type="checkbox" data-map-batch-include="${esc(String(v.id))}" title="Ta med i Granska alla" aria-label="Ta med ${esc(v.name)} i Granska alla"${excluded?'':' checked'}>`}</span>
       <button type="button" data-map-status-venue="${esc(String(v.id))}" title="${outside?'Gå tillbaka till platsen i WME':'Välj platsen i WME'}" data-map-status-outside="${outside?'1':'0'}"
-       style="border:0;background:transparent;text-align:left;padding:4px 7px;color:#1267a5;font-weight:600;cursor:pointer;white-space:normal;line-height:1.15">${esc(v.name)}${outside?' <small style="color:#52616b">· utanför kartvyn</small>':''}</button>
+       style="border:0;background:transparent;text-align:left;padding:4px 7px 4px 2px;color:#1267a5;font-weight:600;cursor:pointer;white-space:normal;line-height:1.15">${esc(v.name)}${outside?' <small style="color:#52616b">· utanför kartvyn</small>':''}</button>
       <span title="${esc(editDate.title)}" style="text-align:center;font-variant-numeric:tabular-nums;cursor:help">${esc(editDate.date)}</span>
       <button type="button" data-map-review-start="${esc(String(v.id))}" title="Starta granskning" style="justify-self:center;font-size:10px;padding:2px 4px">Start</button>
       <button type="button" data-map-gpt-state="${esc(String(v.id))}" style="justify-self:center;width:14px;height:14px;padding:0;border-radius:3px;border:1px solid #0002;box-sizing:border-box"></button>
@@ -8827,6 +8872,27 @@ async function writeProposalToWme(key,options={}){
   host.innerHTML=html;
   updateMapGptStatus();
   updateMapGeminiStatus();
+  host.querySelectorAll('[data-map-batch-include]').forEach(box=>{
+   box.onchange=()=>{
+    const id=String(box.dataset.mapBatchInclude);
+    if(box.checked)mapBatchExcluded.delete(id);else mapBatchExcluded.add(id);
+    box.closest('[data-map-row]')?.setAttribute('data-map-row-excluded',box.checked?'0':'1');
+    const all=host.querySelector('#wpi-map-batch-all');
+    if(all)all.checked=[...host.querySelectorAll('[data-map-batch-include]')].every(item=>item.checked);
+    updateMapBatchUi();
+   };
+  });
+  const allBox=host.querySelector('#wpi-map-batch-all');
+  if(allBox)allBox.onchange=()=>{
+   for(const box of host.querySelectorAll('[data-map-batch-include]')){
+    box.checked=allBox.checked;
+    const id=String(box.dataset.mapBatchInclude);
+    if(allBox.checked)mapBatchExcluded.delete(id);else mapBatchExcluded.add(id);
+    box.closest('[data-map-row]')?.setAttribute('data-map-row-excluded',allBox.checked?'0':'1');
+   }
+   updateMapBatchUi();
+  };
+  updateMapBatchUi();
 
   host.querySelectorAll('[data-map-review-start]').forEach(button=>{
    button.onclick=()=>startMapReview(button.dataset.mapReviewStart);
@@ -8838,6 +8904,14 @@ async function writeProposalToWme(key,options={}){
    host.querySelectorAll(selector).forEach(button=>{
     button.onclick=()=>{
      const job=reviews.get(button.dataset[key]);
+     if(!chatgptIsActive(job)&&mapBatchPending(button.dataset[key],provider)){
+      const index=mapBatch.items.findIndex(item=>item.id===String(button.dataset[key]));
+      const [removed]=mapBatch.items.splice(index,1);
+      wpiDiag('map-batch-unqueued',{left:mapBatch.items.length});
+      mapGptMessage(removed.name+' togs bort ur omgången.');
+      pumpMapBatch();
+      return;
+     }
      const queued=!chatgptIsActive(job)&&mapStartPending(button.dataset[key],provider);
      if(queued){
       if(queued===mapStartCurrent){mapGptMessage('Platsen startar just nu.');return;}
@@ -9088,6 +9162,15 @@ async function writeProposalToWme(key,options={}){
  // Kartans startkö, se startMapReview.
  const mapStartQueue=[];
  let mapStartCurrent=null,mapStartRun=null;
+ // Granska alla (0.18.18): omgången med ikryssade platser och de platser som har bockats ur.
+ // Urbockningen gäller tills WME laddas om.
+ const MAP_BATCH_MAX=20;
+ const mapBatchExcluded=new Set();
+ let mapBatch=null,mapBatchTimer=null;
+ // Den plats som startkön senast valde i WME (0.18.19). Är en annan plats vald har användaren
+ // själv valt den, och då startar kön i bakgrunden utan att byta plats. Värdet gäller medan
+ // kön eller en omgång pågår. Efteråt räknas den valda platsen som användarens.
+ let mapQueueSelectedId='';
  const mapStartItems=()=>[...(mapStartCurrent?[mapStartCurrent]:[]),...mapStartQueue];
  // En plats som användaren valt medan startkön läser in platser (0.18.4). Senaste valet gäller.
  let mapPendingSelection=null;
@@ -9207,8 +9290,8 @@ async function writeProposalToWme(key,options={}){
   }
   for(const square of overlay.querySelectorAll('[data-map-gpt-state]')){
    const job=mapGptReviews.get(square.dataset.mapGptState);
-   const queued=!chatgptIsActive(job)&&mapStartPending(square.dataset.mapGptState,'GPT');
-   const [color,label]=queued?[MAP_WAIT_COLOR,'GPT står i startkön · Klicka för att ta bort platsen ur kön']:
+   const queued=!chatgptIsActive(job)&&(mapStartPending(square.dataset.mapGptState,'GPT')||mapBatchPending(square.dataset.mapGptState,'GPT'));
+   const [color,label]=queued?[MAP_WAIT_COLOR,mapBatchPending(square.dataset.mapGptState,'GPT')?'GPT väntar i omgången · Klicka för att ta bort platsen ur omgången':'GPT står i startkön · Klicka för att ta bort platsen ur kön']:
     chatgptIsActive(job)&&job.held?[MAP_WAIT_COLOR,({'after-question':'GPT väntar tills Gemini fått sin fråga','per-place':'GPT väntar på sin tur efter Gemini'}[wpiGptStartMode()]||'GPT väntar tills Gemini är klar')+' · Klicka för att stoppa']:
     chatgptIsActive(job)?['#c9362b','GPT-granskning pågår · Klicka för att stoppa']:
     mapReviewCanMark(job)&&mapReviewIsMarked(job)?['#111',job.markedComplete?'Markerad som färdig':'Sparat i WME']:
@@ -9232,8 +9315,8 @@ async function writeProposalToWme(key,options={}){
   if(!overlay||mapStatusCollapsed)return;
   for(const cell of overlay.querySelectorAll('[data-map-gemini-status]')){
    const job=mapGeminiReviews.get(cell.dataset.mapGeminiStatus);
-   const queued=!chatgptIsActive(job)&&mapStartPending(cell.dataset.mapGeminiStatus,'Gemini');
-   const [color,label]=queued?[MAP_WAIT_COLOR,'Gemini står i startkön · Klicka för att ta bort platsen ur kön']:
+   const queued=!chatgptIsActive(job)&&(mapStartPending(cell.dataset.mapGeminiStatus,'Gemini')||mapBatchPending(cell.dataset.mapGeminiStatus,'Gemini'));
+   const [color,label]=queued?[MAP_WAIT_COLOR,mapBatchPending(cell.dataset.mapGeminiStatus,'Gemini')?'Gemini väntar i omgången · Klicka för att ta bort platsen ur omgången':'Gemini står i startkön · Klicka för att ta bort platsen ur kön']:
     job?.queued&&job.state==='running'?[MAP_WAIT_COLOR,job.searchRetry?
      'Gemini svarade utan källor och står i kö för ett nytt försök · Klicka för att stoppa':
      'Gemini står i kö · Klicka för att stoppa']:
@@ -9290,6 +9373,118 @@ async function writeProposalToWme(key,options={}){
   updateMapGeminiStatus();
   return ensureMapStartRun();
  }
+ // Granska alla (0.18.18). Omgången tar de ikryssade platserna i listans ordning, högst 20, och
+ // hoppar över platser som redan har ett svar eller granskas. Den matar startkön en plats i taget
+ // så fort det finns en ledig GPT- respektive Gemini-plats, så att samma gränser gäller som när
+ // användaren klickar Start: högst 5 granskningar per tjänst samtidigt. En plats som inte längre
+ // är inläst i WME hoppas över. Användningsgräns eller utloggning stoppar omgången.
+ const mapBatchHasReview=(id,mode)=>{
+  const busyOrDone=job=>!!job&&(chatgptIsActive(job)||mapReviewCanMark(job));
+  return (mode!=='gemini'&&busyOrDone(mapGptReviews.get(id)))||(mode!=='gpt'&&busyOrDone(mapGeminiReviews.get(id)));
+ };
+ const mapBatchPending=(id,provider)=>!!mapBatch&&mapStartUses({mode:mapBatch.mode},provider)&&mapBatch.items.some(item=>item.id===String(id));
+ const mapBatchCapacityBlock=text=>text==='Alla GPT-platser är upptagna'||text===`Alla ${GEMINI_MAX_CONCURRENT} Gemini-granskningar pågår`;
+ function mapBatchCandidates(mode=mapReviewMode){
+  const overlay=document.getElementById('wpi-map-status-overlay');
+  if(!overlay)return [];
+  return [...overlay.querySelectorAll('[data-map-status-venue]')]
+   .filter(button=>button.dataset.mapStatusOutside!=='1')
+   .map(button=>({id:String(button.dataset.mapStatusVenue||''),name:String(button.firstChild?.textContent||'').trim()||'Platsen'}))
+   .filter(item=>item.id&&!mapBatchExcluded.has(item.id)&&!mapBatchHasReview(item.id,mode)&&!mapStartPending(item.id));
+ }
+ function updateMapBatchUi(){
+  const button=document.getElementById('wpi-map-batch');
+  if(!button)return;
+  if(mapBatch&&!mapBatch.items.length){
+   button.textContent='Startar de sista…';
+   button.title='Omgångens sista platser startar.';
+   button.disabled=true;
+   button.dataset.running='1';
+   return;
+  }
+  if(mapBatch){
+   button.textContent=`Stoppa (${mapBatch.items.length} kvar)`;
+   button.title='Stoppa omgången. Platser som väntar tas bort, och granskningar som redan har startat blir klara.';
+   button.disabled=false;
+   button.dataset.running='1';
+   return;
+  }
+  const count=mapBatchCandidates().length;
+  button.textContent=count>MAP_BATCH_MAX?`Granska ${MAP_BATCH_MAX} av ${count}`:`Granska alla (${count})`;
+  button.title=`Granskar de ikryssade platserna i listan som inte redan har ett svar, med ${mapReviewLabel(mapReviewMode)}. Högst ${MAP_BATCH_MAX} per omgång och högst ${CHATGPT_MAX_CONCURRENT} samtidigt.`;
+  button.disabled=!count;
+  button.dataset.running='0';
+ }
+ function startMapBatch(){
+  if(mapBatch)return;
+  const mode=mapReviewMode;
+  const items=mapBatchCandidates(mode).slice(0,MAP_BATCH_MAX);
+  if(!items.length){mapGptMessage('Inga ikryssade platser att granska.');return;}
+  mapBatch={mode,items,total:items.length,started:0,skipped:[]};
+  wpiDiag('map-batch-started',{mode,places:items.length});
+  mapGptMessage(`Granskar ${items.length} platser med ${mapReviewLabel(mode)}, högst ${CHATGPT_MAX_CONCURRENT} åt gången.`);
+  clearInterval(mapBatchTimer);
+  mapBatchTimer=setInterval(pumpMapBatch,1500);
+  pumpMapBatch();
+ }
+ function stopMapBatch(message='',event='map-batch-stopped'){
+  if(!mapBatch)return;
+  wpiDiag(event,{started:mapBatch.started,left:mapBatch.items.length,skipped:mapBatch.skipped.length});
+  clearInterval(mapBatchTimer);
+  mapBatchTimer=null;
+  mapBatch=null;
+  if(!mapStartRun&&!mapStartItems().length)mapQueueSelectedId='';
+  if(message)mapGptMessage(message);
+  updateMapBatchUi();
+  updateMapGptStatus();
+  updateMapGeminiStatus();
+ }
+ // Användningsgräns, utloggning eller en Gemini som inte tar emot klick stoppar omgången för
+ // den tjänsten, så att resten av platserna inte startar och stoppas en efter en.
+ function stopMapBatchFor(provider,notice){
+  if(mapBatch&&mapStartUses({mode:mapBatch.mode},provider))
+   stopMapBatch('Omgången stoppades. '+notice,'map-batch-stopped-'+provider.toLowerCase());
+ }
+ function pumpMapBatch(){
+  const batch=mapBatch;
+  if(!batch)return;
+  while(batch.items.length){
+   const item=batch.items[0];
+   // Startad på annat sätt, till exempel med Start, sedan omgången började.
+   if(mapStartPending(item.id)||mapBatchHasReview(item.id,batch.mode)){batch.items.shift();continue;}
+   let loaded=null;
+   try{loaded=sdk.DataModel.Venues.getById({venueId:item.id});}catch(_){}
+   if(!loaded||mapVenueIsDeleted(item.id,true)){
+    batch.items.shift();
+    batch.skipped.push(item.name+' (utanför kartvyn)');
+    wpiDiag('map-batch-skipped',{reason:'not-loaded'});
+    continue;
+   }
+   const blocked=mapReviewBlock(item.id,batch.mode,true);
+   if(blocked&&mapBatchCapacityBlock(blocked))break;
+   if(blocked){
+    batch.items.shift();
+    batch.skipped.push(item.name);
+    wpiDiag('map-batch-skipped',{reason:blocked.slice(0,60)});
+    continue;
+   }
+   batch.items.shift();
+   batch.started++;
+   mapStartQueue.push({id:item.id,mode:batch.mode,name:item.name,queuedAt:Date.now()});
+   wpiDiag('map-start-queued',{queue:mapStartItems().length,batch:true});
+   ensureMapStartRun();
+  }
+  // Klar först när startkön har startat de sista platserna, så att beskedet inte skrivs över.
+  if(!batch.items.length&&mapStartItems().length){updateMapBatchUi();return;}
+  if(!batch.items.length){
+   const skipped=batch.skipped.length?` ${batch.skipped.length} hoppades över: ${batch.skipped.slice(0,3).join(', ')}${batch.skipped.length>3?' …':''}.`:'';
+   stopMapBatch(`Alla ${batch.started} platser i omgången har startat.${skipped}`,'map-batch-done');
+   return;
+  }
+  updateMapBatchUi();
+  updateMapGptStatus();
+  updateMapGeminiStatus();
+ }
  // En körning = kön plus valet efteråt. Start-klick under valet hamnar i kön och får en ny
  // körning direkt efteråt, så att två körningar aldrig väljer platser samtidigt.
  function ensureMapStartRun(){
@@ -9300,6 +9495,7 @@ async function writeProposalToWme(key,options={}){
   })().finally(()=>{
    mapStartRun=null;
    if(mapStartQueue.length)ensureMapStartRun();
+   else if(!mapBatch)mapQueueSelectedId='';
   });
   return mapStartRun;
  }
@@ -9326,20 +9522,52 @@ async function writeProposalToWme(key,options={}){
    try{paint();buttonState();}catch(_){}
   }
  }
+ // Bakgrundsstart (0.18.19). Har användaren själv en annan plats vald startar kön platsen utan
+ // att välja den i WME, så att användaren kan arbeta vidare med sin plats. Frågan byggs då av
+ // WME:s data för platsen. Google-texten kommer bara med om platsen har varit öppen tidigare
+ // under sessionen, eftersom den bara kan läsas när platsen är vald. Utan vald plats, eller när
+ // den valda platsen är den som kön själv valde, väljs platsen som förut.
+ function aiContextForVenue(id){
+  const place=sdk.DataModel.Venues.getById({venueId:id});
+  if(!place)throw Error('Platsen är inte inläst i WME.');
+  let address=null;
+  try{address=sdk.DataModel.Venues.getAddress({venueId:id});}catch(_){}
+  const cached=[...new Set(arr(providerTextCache.get(String(id))).map(value=>cleanUiValue(value).replace(/\s+/g,' ').trim()).filter(Boolean))];
+  const google=arr(place.externalProviderIds).length!==1?{text:'',state:'ingen-lank'}:
+   cached.length===1&&cached[0].length<=200?{text:cached[0],state:'med'}:{text:'',state:'bakgrund'};
+  return {
+   exportedAt:new Date().toISOString(),
+   place,address,
+   audit:audit(place,address,look),
+   allowedCategories:[...look.values()].filter(Boolean).sort((a,b)=>String(a).localeCompare(String(b),'sv')),
+   ai:null,aiResults:{},activeAiSource:null,
+   googlePlace:google.text,googlePlaceState:google.state,
+   background:true
+  };
+ }
  async function startQueuedMapReview({id,mode,queuedAt}){
   if(Date.now()-queuedAt>1000)wpiDiag('map-start-dequeued',{waitMs:Date.now()-queuedAt});
   const startedAt=Date.now();
-  await selectVenueInWme(id);
-  // WME läser in den kopplade Google-platsens text en stund efter att platsen valts.
-  // Utan väntan kom raden inte med i någon fråga när fem platser startades från kartan.
-  const googleWaitStarted=Date.now();
+  const userPlace=String(selectedVenueId()||'');
+  const background=!!userPlace&&userPlace!==String(id)&&userPlace!==mapQueueSelectedId;
   let googleState='',context=null;
-  while(true){
-   try{context=freshAiContextFromSelection();googleState=context.googlePlaceState;}catch(_){context=null;break;}
-   if(googleState!=='ej-laddad'||Date.now()-googleWaitStarted>=5000)break;
-   await sleep(250);
+  if(background){
+   context=aiContextForVenue(String(id));
+   googleState=context.googlePlaceState;
+   wpiDiag('map-start-background',{google:googleState});
+  }else{
+   await selectVenueInWme(id);
+   mapQueueSelectedId=String(id);
+   // WME läser in den kopplade Google-platsens text en stund efter att platsen valts.
+   // Utan väntan kom raden inte med i någon fråga när fem platser startades från kartan.
+   const googleWaitStarted=Date.now();
+   while(true){
+    try{context=freshAiContextFromSelection();googleState=context.googlePlaceState;}catch(_){context=null;break;}
+    if(googleState!=='ej-laddad'||Date.now()-googleWaitStarted>=5000)break;
+    await sleep(250);
+   }
+   wpiDiag('google-place-wait',{state:googleState,waitMs:Date.now()-googleWaitStarted});
   }
-  wpiDiag('google-place-wait',{state:googleState,waitMs:Date.now()-googleWaitStarted});
   const blocked=mapReviewBlock(id,mode);
   if(blocked){mapGptMessage(blocked);return;}
   // Tiden i kartans tabell räknas från klicket på Start, inklusive tiden i startkön.
@@ -9486,7 +9714,7 @@ async function writeProposalToWme(key,options={}){
    const aiContext=prepared||freshAiContextFromSelection();
    const placeId=String(aiContext.place.id);
    if(expectedPlaceId&&placeId!==expectedPlaceId)throw Error('WME har bytt plats. Starta granskningen igen från listan.');
-   if(prepared&&selectedVenueId()!==placeId)throw Error('WME har bytt plats. Starta granskningen igen från listan.');
+   if(prepared&&!prepared.background&&selectedVenueId()!==placeId)throw Error('WME har bytt plats. Starta granskningen igen från listan.');
    const previousMapReview=pastedText?null:mapGptReviews.get(placeId);
    // Tolkning av inklistrad text och vanlig granskning räknas var för sig (0.18.4).
    const samePurpose=job=>(job.purpose||'review')===purpose;
@@ -9504,9 +9732,11 @@ async function writeProposalToWme(key,options={}){
     return;
    }
    if(!prepared)paint();
-   const chargingData=isChargingStation(aiContext)?currentChargingData():null;
+   // I bakgrunden (0.18.19) gäller panelens laddardata och Officiell butikssida den plats som
+   // användaren har öppen, inte platsen som granskas.
+   const chargingData=isChargingStation(aiContext)&&!aiContext.background?currentChargingData():null;
    const wmeValues=snapshotWmeValues(aiContext,chargingData);
-   const basePrompt=pastedText?pastedTextPrompt(aiContext,pastedText):aiPrompt(aiContext,sourceHintValue(),chargingData,true);
+   const basePrompt=pastedText?pastedTextPrompt(aiContext,pastedText):aiPrompt(aiContext,aiContext.background?'':sourceHintValue(),chargingData,true);
    const token=crypto.randomUUID?.()||(Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
    const conversationMarker='WPI-JOB-'+token;
    const prompt=(pastedText?'Tolka endast texten i denna fråga och bortse från tidigare platsuppgifter.\n\n':
@@ -9706,6 +9936,7 @@ async function writeProposalToWme(key,options={}){
  // Jobb som redan fått en fråga mottagen får fortsätta. Nya starter prövas på nytt.
  // Samma stopp används när Gemini nått sin användningsgräns (0.18.1).
  function stopUnsentGeminiReviews(signal,notice=WPI_GEMINI_IGNORED_MESSAGE,event='gemini-stopped-unresponsive'){
+  stopMapBatchFor('Gemini',notice);
   const message='Ingen fråga skickades. '+notice;
   let stopped=0;
   for(const job of [...geminiReviews.values()]){
@@ -9807,10 +10038,10 @@ async function writeProposalToWme(key,options={}){
    const aiContext=prepared||freshAiContextFromSelection();
    if(expectedPlaceId&&String(aiContext.place.id)!==expectedPlaceId)throw Error('WME har bytt plats. Starta igen från listan.');
    if(!prepared)paint();
-   const hint=pastedText?'':sourceHintValue(true);
-   const sourceText=legacy||pastedText?'':el('source-text').value.trim().slice(0,14000);
+   const hint=pastedText||aiContext.background?'':sourceHintValue(true);
+   const sourceText=legacy||pastedText||aiContext.background?'':el('source-text').value.trim().slice(0,14000);
    if(sourceText&&!/^https:\/\//i.test(hint))throw Error('Ange HTTPS-adressen som den inklistrade källtexten kommer från.');
-   const chargingData=isChargingStation(aiContext)?currentChargingData():null;
+   const chargingData=isChargingStation(aiContext)&&!aiContext.background?currentChargingData():null;
    const wmeValues=snapshotWmeValues(aiContext,chargingData);
    const searchPlace={
     name:aiContext.place.name,
@@ -9862,7 +10093,7 @@ async function writeProposalToWme(key,options={}){
      wpiDiag('gemini-source-fetch-success',{pages:sourceEvidence.length,chars:sourceEvidence.reduce((sum,page)=>sum+page.text.length,0)},token);
     }
    }
-   if(selectedVenueId()!==placeId)throw Error('Platsen ändrades under källhämtningen. Starta granskningen igen.');
+   if(!aiContext.background&&selectedVenueId()!==placeId)throw Error('Platsen ändrades under källhämtningen. Starta granskningen igen.');
    const base='wpi-gemini-'+token;
    const temporary=temporaryChatsEnabled();
    GM_setValue(base+'-job',{
@@ -9939,6 +10170,7 @@ async function writeProposalToWme(key,options={}){
 
  // Samma stopp används när ChatGPT nått sin användningsgräns (0.18.1).
  const stopUnsentChatgptReviews=(notice=WPI_CHATGPT_LOGGED_OUT_MESSAGE,event='gpt-stopped-logged-out')=>{
+  stopMapBatchFor('GPT',notice);
   let stopped=0;
   for(const review of [...chatgptReviews.values()]){
    if(!['running','waiting'].includes(review.state))continue;

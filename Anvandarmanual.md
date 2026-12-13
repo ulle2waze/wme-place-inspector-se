@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.15 · uppdaterad 2026-12-13 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.19 · uppdaterad 2026-12-13 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.15 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.19 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -86,17 +86,22 @@ Raden direkt ovanför tabellen förklarar färgerna med samma rutor som i tabell
 
 **Kolumner**
 
+- **Kryssruta:** tar med platsen i **Granska alla**. Bocka ur de platser du vill hoppa över. Raden blir då grå. Kryssrutan i rubrikraden bockar i eller ur alla. Urbockningen gäller tills du laddar om WME.
 - **Redigerad:** när platsen senast ändrades i WME.
 - **Start, GPT, Gemini, Tid:** starta en granskning, AI:ns läge och hur länge granskningen tagit sedan du klickade.
 - **Kat., Adress, Beskr., Provider, Webb, Tel., Services, Tider:** 🟩 ifyllt, 🟨 kontrollera, 🟥 saknas eller ogiltigt. Rutorna uppdateras direkt när platsen ändras, även innan du sparat. Services blir gul när en service saknas som enligt servicesprofilen alltid gäller för verksamhetstypen, till exempel Toalett för en restaurang.
 
-**Filter:** välj kategorier, dölj platser där alla WME-fält är ifyllda (även om ett AI-svar inte är markerat), eller dölj platser som redigerats de senaste dagarna. Listan uppdateras av sig själv när WME har läst in nya kartdata och när en plats ändras. **Läs om kartvyn** ritar om listan om den inte har hängt med.
+**Filter:** välj kategorier, dölj platser där alla WME-fält är ifyllda (även om ett AI-svar inte är markerat), eller filtrera på senaste redigering med **Redigerade**. Där väljer du *alla*, *äldre än* (platser som inte redigerats under perioden) eller *senaste* (bara platser som redigerats under perioden), och antalet dagar från 1 till 365. Listan uppdateras av sig själv när WME har läst in nya kartdata och när en plats ändras. **Läs om kartvyn** ritar om listan om den inte har hängt med.
 
 **Starta flera platser**
 
 1. Välj **Granska med:** GPT, Gemini eller Båda.
 2. Klicka **Start** på alla platser du vill granska, direkt efter varandra. Varje klick läggs i en kö och rutorna blir blå med en gång.
 3. WPI startar platserna en i taget och sköter väntetiderna själv. Klickar du på en plats i listan medan kön arbetar väljs den när kön har läst in platserna. Du behöver inte klicka igen.
+
+**Granska alla.** Knappen **Granska alla (n)** granskar de ikryssade platserna i listan som inte redan har ett svar eller granskas just nu. Siffran visar hur många det blir. Högst 20 platser tas per omgång, och är de fler visar knappen till exempel *Granska 20 av 34*. Omgången följer **Granska med**. Högst 5 granskningar per tjänst pågår samtidigt, och så fort en blir klar startar nästa. Väntande platser har blå rutor. Klicka på en blå ruta för att ta bort platsen ur omgången. Knappen visar **Stoppa (n kvar)** medan omgången pågår: Stoppa tar bort de väntande, medan de som redan har startat blir klara. Når ChatGPT eller Gemini sin användningsgräns stoppas omgången.
+
+**Arbeta med en plats under tiden.** Har du själv valt en plats i WME startar kön och Granska alla de andra platserna i bakgrunden, utan att byta plats. Frågan byggs då av platsens uppgifter i WME. Google-texten från External providers följer bara med om platsen har varit öppen tidigare. Har du ingen plats vald väljer WPI platserna en i taget, och då följer Google-texten med.
 
 En plats med ett AI-svar som du inte har följt upp ligger kvar i listan även när du flyttat kartan, markerad *utanför kartvyn*.
 

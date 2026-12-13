@@ -1,12 +1,12 @@
 # WPI – System- och processbeskrivning
 
-Version 0.18.15 · uppdaterad 2026-12-13 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.19 · uppdaterad 2026-12-13 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Syfte och omfattning
 
-Dokumentet beskriver hur WPI 0.18.15 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
+Dokumentet beskriver hur WPI 0.18.19 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
 
-WPI är ett Tampermonkey-skript i en enda fil, cirka 10 600 rader och 500 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.4. Mätvärdena står i avsnittet om mätresultat.
+WPI är ett Tampermonkey-skript i en enda fil, cirka 10 900 rader och 520 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.4. Mätvärdena står i avsnittet om mätresultat.
 
 ## Arkitektur
 
@@ -43,6 +43,12 @@ Om ett steg misslyckas stoppar jobbet med ett meddelande i stället för att gå
 Tre köer och ett lås ser till att en Gemini-flik aldrig klickar samtidigt som en annan Gemini-flik eller medan en ChatGPT-sida startar. Allt annat får ske parallellt, till exempel att AI:erna skriver sina svar.
 
 **Startkön (WME).** Varje klick på Start i kartöversikten läggs i kön direkt. Kön startar en plats i taget: väljer platsen i WME, väntar högst 5 s på Google-texten från service providers, bygger frågan, skapar Gemini-jobbet och sedan GPT-jobbet. Tiden i kartöversikten räknas från klicket. Båda jobben byggs från samma inläsning av platsen, utan extra omritning av panelen (0.18.4). Klickar användaren på en plats under tiden sparas valet och genomförs när kön är klar (map-select-deferred, map-select-resumed). Ett Start-klick medan det valet genomförs får en egen körning efteråt, så att två val aldrig sker samtidigt.
+
+**Bakgrundsstart (0.18.19).** Har användaren själv en annan plats vald startar kön platsen utan att välja den: frågan byggs av WME:s data för platsen (`aiContextForVenue`), utan att `current` ändras. Google-texten kommer bara med om den finns i providercachen från en tidigare visning. Panelens laddardata och Officiell butikssida används inte, eftersom de gäller användarens plats. Den plats som kön själv senast valde (`mapQueueSelectedId`) räknas inte som användarens medan kön eller en omgång pågår. Logghändelse `map-start-background` (med Google-läget).
+
+**Granska alla (0.18.18).** Kartöversikten har en kryssruta per rad (urbockning gäller tills WME laddas om) och knappen Granska alla. En omgång tar de ikryssade raderna i listans ordning, högst 20, utom platser som redan har ett svar eller granskas. Omgången matar startkön en plats i taget när `mapReviewBlock` inte längre säger att alla platser är upptagna, så att samma gräns gäller som vid Start (5 per tjänst). Platser som inte längre är inlästa hoppas över. Användningsgräns, utloggning eller en Gemini som inte tar emot klick stoppar omgången (`stopMapBatchFor`). Logghändelser: `map-batch-started`, `map-batch-done`, `map-batch-stopped` (med suffix `-gpt` eller `-gemini` vid gräns), `map-batch-skipped` och `map-batch-unqueued`.
+
+**Filterraden (0.18.16–0.18.17).** Datumfiltret har tre lägen, alla, äldre än och senaste, med 1–365 dagar. Den tidigare kryssrutan Dölj redigerade (`hideRecent`) blir äldre än, och `hideRecent` sparas också för äldre versioner. Filterraden har egna stilregler med `!important`, eftersom WME:s CSS gjorde label fetstil med marginal och gav select större text.
 
 **Gemini-kön (WME).** Högst 5 Gemini-jobb samtidigt. Bara en Gemini-flik i taget får vara öppen utan att dess fråga är mottagen. Nästa flik öppnas först när föregående fråga är mottagen (`reviewAcceptedAt`). En flik som hängt sig släpper kön efter 60 s. Ett jobb vars svar saknade källor ställs sist i kön, så att övriga platser inte väntar på omförsöket.
 
@@ -224,6 +230,9 @@ Varje version provas först automatiskt mot föregående version och sedan på r
 | `v1812-check.js` | Profilmatchning i format 2: kedjor på hela ord och kategori, längsta namnmönstret, bageri |
 | `v1814-check.js` | Fliken Allmänt öppnas vid platsbyte, providertexten läses bara därifrån |
 | `v1815-check.js` | Knapptexterna → WME, Alla → WME och Valda (n) → WME, med hela texten vid hovring |
+| `v1816-check.js` | Datumfiltret alla, äldre än och senaste, dagarna 1–365, sparad inställning och övergång från Dölj redigerade |
+| `v1818-check.js` | Granska alla: kryssrutor, högst 5 samtidiga och nästa när en blir klar, högst 20 per omgång, Stoppa och Båda |
+| `v1819-check.js` | Bakgrundsstart: vald plats står kvar vid Start och Granska alla, rätt fråga per plats, ingen Officiell butikssida från den valda platsen |
 | `profile-check.js` | Profilmatchning, saknade Alltid-services, frågeregeln och valet mellan inbyggd kopia, sparad kopia och hämtad fil |
 | `wme-edit-smoke.js`, `wme-pasted-smoke.js` | WPI i WME-läge med en SDK-attrapp: redigering och inläggning, samt manuell import av fritext till kolumnen Manuell |
 
@@ -258,7 +267,7 @@ Varje ändring som lämnas ut får ett nytt versionsnummer, och ingen version l�
 
 ## Kända begränsningar och öppna punkter
 
-Inga kända fel finns i 0.18.15, men några beslut och städningar återstår.
+Inga kända fel finns i 0.18.19, men några beslut och städningar återstår.
 
 **Beslut som behövs**
 
