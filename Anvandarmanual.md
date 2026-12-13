@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.10 · uppdaterad 2026-12-11 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.15 · uppdaterad 2026-12-13 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.10 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.15 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -64,7 +64,7 @@ Raden längst ner påminner om grundregeln: *ändrar endast lokalt i WME · du s
 
 En granskning med både ChatGPT och Gemini tar ungefär 30–40 sekunder för en plats. Du kan arbeta vidare i WME under tiden.
 
-1. Markera platsen i WME.
+1. Markera platsen i WME. WPI byter då WME:s redigeringspanel till fliken **Allmänt**, där namn, adress och External providers finns. Byter du själv flik efteråt står den kvar.
 2. Klicka på **GPT** eller **✦** i panelens rubrik. Vill du använda båda på en gång startar du från kartöversikten med **Granska med: Båda**.
 3. WPI öppnar ChatGPT eller Gemini i en flik i bakgrunden, slår på tillfällig chatt, kontrollerar att den verkligen är på och skickar frågan.
 4. När svaret är klart läser WPI det, kontrollerar att det gäller rätt plats och visar det i jämförelsetabellen.
@@ -164,18 +164,18 @@ Du bestämmer vilka förslag som förs in, och du sparar alltid själv med WME:s
 
 Vill du ångra innan du sparat använder du WME:s ångra-knapp som vanligt. För laddstationer lägger **✎** in laddaren i WME:s formulär för nya laddare. Importerade laddare är låsta i WME och kan inte ändras av WPI. Saknar platsen adress helt i WME använder WPI kartområdets län och land när gata, husnummer eller ort läggs in.
 
-**Lägg in alla.** Under varje AI-kolumn finns **Lägg in alla**, som lägger in alla den AI:ns förslag på en gång. Rader med förslag har en kryssruta till höger om fältnamnet. Bocka ur de fält du inte vill ha med: raden blir grå och knappen visar **Lägg in valda** med antalet fält. Valen gäller tills du väljer en annan plats.
+**Alla → WME.** Under varje AI-kolumn finns **Alla → WME**, som lägger in alla den AI:ns förslag på en gång. Rader med förslag har en kryssruta till höger om fältnamnet. Bocka ur de fält du inte vill ha med: raden blir grå och knappen visar till exempel **Valda (9) → WME**, med antalet fält som läggs in. Valen gäller tills du väljer en annan plats. Håll musen över knappen för att se hela texten.
 
-**Redigera själv.** Klicka på **Redigera** under tabellen. Alla WME-fält blir redigerbara på en gång, och fält du ändrar blir blå. ✎ vid ett AI-förslag fyller då i fältet i stället för att lägga in värdet direkt, så att du kan justera det. Klicka **Lägg in i WME** för att föra in de ändrade fälten, eller **Avbryt**. Det du har skrivit ligger kvar om ett AI-svar kommer in under tiden.
+**Redigera själv.** Klicka på **Redigera** under tabellen. Alla WME-fält blir redigerbara på en gång, och fält du ändrar blir blå. ✎ vid ett AI-förslag fyller då i fältet i stället för att lägga in värdet direkt, så att du kan justera det. Klicka **→ WME** för att föra in de ändrade fälten, eller **Avbryt**. Det du har skrivit ligger kvar om ett AI-svar kommer in under tiden.
 
 ## Servicesprofiler
 
 Servicesprofilerna talar om vilka services som normalt alltid finns för en verksamhetstyp eller kedja, till exempel Betalkort och Toalett för en restaurang. De gör att förslagen på Services blir mer lika mellan platserna.
 
-- **Var de finns:** i ett delat Google-ark som utvecklaren och testarna redigerar. Länken får du av utvecklaren. Varje rad är en verksamhetstyp med WME-kategorier och eventuella namnmönster. Fliken Kedjor har egna rader för kedjor, till exempel McDonald's.
+- **Var de finns:** i ett delat Google-ark som utvecklaren och testarna redigerar. Länken får du av utvecklaren. Varje rad är en verksamhetstyp med WME-kategorier och eventuella namnmönster. Fliken Kedjor har egna rader för kedjor, till exempel McDonald's, med namnmönster och den verksamhetstyp kedjan hör till.
 - **Alltid, Ofta och tomt:** Alltid används av WPI. Ofta sparas i arket men används inte just nu. En tom ruta betyder att servicen bara föreslås när en källa visar den.
 - **Så används de:** profilen skickas med i frågan till AI:n, som bara ska föreslå services som en källa visar och säga till om något talar emot profilen. WPI lägger själv till de Alltid-services som saknas, i grått med plustecken, om AI:n inte har tagit ställning mot dem. Det AI:n hittar med källor går alltid före profilen.
-- **Vilken profil en plats får:** en kedja som matchar namnet går först. Annars en verksamhetstyp där namnet innehåller något av namnmönstren, till exempel *pizz* för Pizzeria, och sist en verksamhetstyp som matchar platsens kategori.
+- **Vilken profil en plats får:** en kedja går först. Kedjans namnmönster måste finnas som hela ord i namnet, så *MAX* träffar *MAX Burgers* men inte *ICA Maxi*. Har kedjan en verksamhetstyp i kolumnen Verksamhetstyp gäller den bara platser som har någon av typens kategorier. Flera typer skrivs med kommatecken emellan. Annars en verksamhetstyp där namnet innehåller något av namnmönstren, till exempel *pizz* för Pizzeria. Träffar flera mönster vinner det längsta. Sist en verksamhetstyp som matchar platsens kategori.
 - **När ändringar gäller:** när utvecklaren har synkat arket till projektsidan. WPI hämtar listan en gång per dygn. Under **Avancerat och felsökning → Servicesprofiler** ser du vilken lista som används och när den synkades, och **Hämta nu** hämtar den direkt.
 
 ## Inställningar

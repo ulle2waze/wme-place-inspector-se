@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Gör om Google-arket "WPI – Standardservices per verksamhetstyp" till profiles/services.json.
+"""Gör om Google-arket "WPI – Standardservices per verksamhetstyp" till profiles/services-v2.json.
 
 Användning:
-    python3 tools/sync_profiles.py ARKET.xlsx [--out profiles/services.json] [--script WME_Place_Inspector_SE.user.js]
+    python3 tools/sync_profiles.py ARKET.xlsx [--out profiles/services-v2.json] [--script WME_Place_Inspector_SE.user.js]
+
+Format 2 (WPI 0.18.12): kedjornas namnmönster gäller hela ord, och kedjans verksamhetstyper
+(kolumnen Verksamhetstyp, flera kommaseparerade) avgör vilka WME-kategorier kedjan gäller för.
+Äldre WPI-versioner läser profiles/services.json i format 1, som inte längre uppdateras.
 
 Arket exporteras som .xlsx från Google Drive. Skriptet läser flikarna Verksamhetstyper och
 Kedjor, kontrollerar värdena och skriver JSON-filen som WPI hämtar. Vid fel skrivs ingen fil.
@@ -108,7 +112,7 @@ def read_table(sheet, first_label, fixed, errors):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('xlsx')
-    ap.add_argument('--out', default='profiles/services.json')
+    ap.add_argument('--out', default='profiles/services-v2.json')
     ap.add_argument('--script', default='WME_Place_Inspector_SE.user.js')
     ap.add_argument('--synced', help='Tidpunkt för synken (ISO), standard nu')
     args = ap.parse_args()
@@ -144,9 +148,12 @@ def main():
             errors.append(f'Kedjor rad {rec["row"]}: Kedja saknas.')
             continue
         pat_list = [p.lower() for p in split_list(pats)] or [name.lower()]
-        if type_name and type_name.lower() not in names:
-            warnings.append(f'Kedjor rad {rec["row"]} ({name}): verksamhetstypen "{type_name}" finns inte i Verksamhetstyper.')
+        type_names = split_list(type_name)
+        for t in type_names:
+            if t.lower() not in names:
+                warnings.append(f'Kedjor rad {rec["row"]} ({name}): verksamhetstypen "{t}" finns inte i Verksamhetstyper och används inte.')
         chains.append({'name': name, 'patterns': pat_list, 'type': type_name,
+                       'typeNames': [t for t in type_names if t.lower() in names],
                        'always': rec['always'], 'often': rec['often'], 'comment': rec['comment']})
 
     # Samma namnmönster i flera kedjor betyder oftast en kopierad rad: bara den första används.
@@ -167,7 +174,7 @@ def main():
         sys.exit(1)
 
     synced = args.synced or dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
-    data = {'format': 1, 'synced': synced,
+    data = {'format': 2, 'synced': synced,
             'source': 'Google-arket WPI – Standardservices per verksamhetstyp',
             'types': types, 'chains': chains}
     out = Path(args.out)

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.10
+// @version      0.18.15
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -33,7 +33,7 @@
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.10';
+const WPI_DIAG_VERSION='0.18.15';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -241,6 +241,51 @@ const unreportedCheck=(field,wmeValues)=>({
  explanation:'Fältet saknades i AI-svaret.',sources:[]
 });
 
+// Dubblerade kontrollrader (0.18.11). ChatGPT skrev ibland två rader för samma fält, till
+// exempel en Services-rad med källbelagda services och en med det som talar emot profilen.
+// Före 0.18.11 stoppades hela svaret med "Dubblerad kontrollrad". Nu slås raderna ihop:
+// Services får alla föreslagna services, andra fält ett förslag och vid olika förslag
+// MANUELL KONTROLL med det andra förslaget i förklaringen. Ändrar listan på plats.
+const wpiLoggedDuplicateMerges=new Set();
+const mergeDuplicateCheckRows=(checks,placeId)=>{
+ const groups=new Map();
+ for(const check of checks){
+  if(!groups.has(check.field))groups.set(check.field,[]);
+  groups.get(check.field).push(check);
+ }
+ if(groups.size===checks.length)return checks;
+ const merged=[];
+ for(const [field,rows] of groups){
+  if(rows.length===1){merged.push(rows[0]);continue;}
+  const first=rows[0];
+  const sources=[];
+  for(const source of rows.flatMap(row=>row.sources))if(!sources.some(item=>item.url===source.url))sources.push(source);
+  const explanations=[...new Set(rows.map(row=>String(row.explanation||'').trim()).filter(Boolean))];
+  const proposals=rows.filter(row=>String(row.suggestedValue||'').trim());
+  let status=(proposals[0]||first).status,suggestedValue=proposals[0]?String(proposals[0].suggestedValue).trim():'';
+  if(field==='Services'){
+   const values=[];
+   for(const value of proposals.flatMap(row=>String(row.suggestedValue).split(',')).map(value=>value.trim()).filter(Boolean))
+    if(!values.some(item=>item.toLowerCase()===value.toLowerCase()))values.push(value);
+   suggestedValue=values.join(', ');
+  }else{
+   const others=[...new Set(proposals.map(row=>String(row.suggestedValue).trim()))].filter(value=>value!==suggestedValue);
+   if(others.length){
+    status='MANUELL KONTROLL';
+    explanations.push('Svaret hade också förslaget '+others.join(' / ')+'.');
+   }
+  }
+  merged.push({...first,status,suggestedValue,explanation:explanations.join(' '),sources});
+  const key=String(placeId)+'|'+field+'|'+rows.length;
+  if(!wpiLoggedDuplicateMerges.has(key)){
+   wpiLoggedDuplicateMerges.add(key);
+   wpiDiag('duplicate-check-merged',{field,rows:rows.length,statuses:rows.map(row=>row.status),conflict:status==='MANUELL KONTROLL'&&field!=='Services'&&proposals.length>1});
+  }
+ }
+ checks.splice(0,checks.length,...merged);
+ return checks;
+};
+
 // Expand the compact transport format into the existing WPI import schema.
 const expandCompactWpiAnswer=(data,wmeValues)=>{
  const localValues=data?.schemaVersion==='wpi-ai-0.7';
@@ -311,12 +356,12 @@ const expandCompactWpiAnswer=(data,wmeValues)=>{
   }
   const [field,status]=row;
   if(!Object.hasOwn(statusLabels,status))throw Error('Ogiltig status på kontrollrad '+(index+1)+'.');
-  if(seen.has(field))throw Error('Dubblerad kontrollrad '+(index+1)+'.');
   const [suggestedValue,explanation,ids]=row.slice(stringCount-2);
   const wmeValue=localValues?(Object.hasOwn(wmeValues||{},field)?wmeValues[field]:''):row[2];
   seen.add(field);
   return {field,status:statusLabels[status],wmeValue,suggestedValue,explanation,sources:resolveSources(ids)};
  });
+ mergeDuplicateCheckRows(checks,data.placeId);
  const changeReview=isBusinessChangeReview(checks,data.placeName);
  const missing=requiredCheckFields.filter(field=>!seen.has(field));
  if(missing.length){
@@ -482,10 +527,13 @@ if(location.hostname==='gemini.google.com'){
    .sort((a,b)=>editorScore(b)-editorScore(a));
   const geminiUiText=element=>String(element?.getAttribute?.('aria-label')||element?.getAttribute?.('title')||
    element?.innerText||element?.textContent||'').replace(/\s+/g,' ').trim();
+  // Sedan december 2026 heter knappen "Aktivera tillfällig chatt" (prickad ring med penna) i
+  // en vanlig chatt och "Inaktivera tillfällig chatt" (kryss) i en tillfällig chatt. Kryssets
+  // etikett räknas som bekräftelse från 0.18.13. "Aktivera" innehåller inte "inaktivera".
   const temporaryButtonActive=button=>{
    const identity=geminiUiText(button);
    const state=String(button?.getAttribute?.('data-state')||'').toLowerCase();
-   return /stäng av|avsluta|lämna tillfällig|turn off|exit temporary/i.test(identity)||
+   return /stäng av|avsluta|lämna tillfällig|inaktivera tillfällig|turn off|exit temporary|disable temporary|deactivate temporary/i.test(identity)||
     button?.getAttribute?.('aria-pressed')==='true'||button?.getAttribute?.('aria-checked')==='true'||
     ['on','checked','active','selected'].includes(state);
   };
@@ -534,10 +582,17 @@ if(location.hostname==='gemini.google.com'){
    return (history&&(svWelcome||svRetention||enRetention||training))||
     (svWelcome&&svRetention&&text.includes('tillfälligachattar'));
   };
-  const temporaryModeVisible=()=>temporaryButtons().some(temporaryButtonActive)||
-   deepQueryAll('h1,h2,[role="heading"]').some(element=>visible(element)&&
+  // Vilken signal som bekräftade läget loggas i gemini-temporary-confirmed (0.18.13).
+  let temporarySignal='';
+  const temporaryModeVisible=()=>{
+   if(temporaryButtons().some(temporaryButtonActive)){temporarySignal='button';return true;}
+   if(deepQueryAll('h1,h2,[role="heading"]').some(element=>visible(element)&&
     !element.closest('model-response,user-query')&&
-    /^(tillfällig chatt|temporary chat|temporär chatt)$/i.test(geminiUiText(element)))||temporaryWelcomeVisible();
+    /^(tillfällig chatt|temporary chat|temporär chatt)$/i.test(geminiUiText(element)))){temporarySignal='heading';return true;}
+   if(temporaryWelcomeVisible()){temporarySignal='welcome';return true;}
+   return false;
+  };
+  const temporaryButtonLabels=()=>temporaryButtons().map(button=>geminiUiText(button).slice(0,40)).slice(0,3);
   const requireTemporaryMode=()=>{
    if(chatJob.temporary&&!temporaryModeVisible())
     throw Error('Geminis tillfälliga chatt kunde inte bekräftas. Ingen fråga skickades.');
@@ -577,7 +632,7 @@ if(location.hostname==='gemini.google.com'){
     if(!jobIsActive())throw Error('Gemini-granskningen avbröts.');
     if(temporaryModeVisible()){temporaryConfirmMs=Date.now()-clickedAt;return true;}
    }
-   wpiDiag('gemini-temporary-unconfirmed',{clicks:temporaryClicks,controls:temporaryButtons().length,editors:availableEditors().length,
+   wpiDiag('gemini-temporary-unconfirmed',{clicks:temporaryClicks,controls:temporaryButtons().length,labels:temporaryButtonLabels(),editors:availableEditors().length,
     turns:deepQueryAll(turnSelector).length,...welcomeSignals},chatJob.token);
    return false;
   };
@@ -1043,7 +1098,7 @@ if(location.hostname==='gemini.google.com'){
       throw Error('Geminis tillfälliga chatt kunde inte bekräftas. Ingen fråga skickades.');
      }
      temporaryConfirmed=true;
-     wpiDiag('gemini-temporary-confirmed',{clicks:temporaryClicks,ms:temporaryConfirmMs},chatJob.token);
+     wpiDiag('gemini-temporary-confirmed',{clicks:temporaryClicks,ms:temporaryConfirmMs,signal:temporarySignal,labels:temporaryButtonLabels()},chatJob.token);
      noteClicksAccepted();
      // Långsam bekräftelse: ett misslyckat Skicka kostade cirka 20 s, en omladdning cirka 4 s.
      if(temporaryConfirmMs>=WPI_GEMINI_SLOW_TEMPORARY_MS&&
@@ -2808,7 +2863,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.10', host=unsafeWindow;
+const VERSION='0.18.15', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).
@@ -2924,12 +2979,14 @@ function uniqueServiceLabels(values){
  return out;
 }
 // Servicesprofiler (0.18.6). Profilerna redigeras i Google-arket "WPI – Standardservices per
-// verksamhetstyp", synkas till profiles/services.json i repot och hämtas därifrån. Utan nät
+// verksamhetstyp", synkas till profiles/services-v2.json i repot och hämtas därifrån. Utan nät
 // används cachen, annars kopian nedan. Bara Alltid används; Ofta används inte i dagsläget.
-const WPI_PROFILES_URL='https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/profiles/services.json';
-const WPI_PROFILES_CACHE_KEY='wpi-service-profiles-v1';
+// Format 2 (0.18.12) ligger i en egen fil: kedjornas namnmönster gäller hela ord och kedjan
+// kontrollerar platsens kategori. Äldre versioner läser kvar services.json i format 1.
+const WPI_PROFILES_URL='https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/profiles/services-v2.json';
+const WPI_PROFILES_CACHE_KEY='wpi-service-profiles-v2';
 const WPI_PROFILES_MAX_AGE_MS=24*3600e3;
-const WPI_BUNDLED_PROFILES=/*WPI_BUNDLED_PROFILES*/{"format":1,"synced":"2026-12-07T20:11:02+00:00","source":"Google-arket WPI – Standardservices per verksamhetstyp","types":[{"name":"Restaurang","categories":["RESTAURANT"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["WHEELCHAIR_ACCESSIBLE","WI_FI","RESERVATIONS","TAKE_AWAY","DELIVERIES","OUTSIDE_SEATING","AIR_CONDITIONING"],"comment":"Toalett gäller servering på plats."},{"name":"Snabbmatsrestaurang","categories":["FAST_FOOD"],"patterns":[],"always":["CREDIT_CARDS","TAKE_AWAY"],"often":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI","DELIVERIES","OUTSIDE_SEATING","DRIVETHROUGH"],"comment":"Drive-through främst vid infartsleder och externa handelsområden."},{"name":"Pizzeria","categories":["RESTAURANT","FAST_FOOD"],"patterns":["pizz"],"always":["CREDIT_CARDS","TAKE_AWAY"],"often":["RESTROOMS","DELIVERIES"],"comment":""},{"name":"Kafé","categories":["CAFE","BAKERY"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["WHEELCHAIR_ACCESSIBLE","WI_FI","TAKE_AWAY","OUTSIDE_SEATING"],"comment":""},{"name":"Bar och pub","categories":["BAR"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["RESERVATIONS","OUTSIDE_SEATING"],"comment":""},{"name":"Gatukök och kiosk","categories":["FAST_FOOD","CONVENIENCE_STORE"],"patterns":["gatukök","grill","kiosk","korv"],"always":["CREDIT_CARDS","TAKE_AWAY"],"often":[],"comment":"Toalett antas inte."},{"name":"Hotell","categories":["HOTEL","HOSTEL","BED_AND_BREAKFAST"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS","WI_FI","RESERVATIONS"],"often":["WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","AIR_CONDITIONING"],"comment":""},{"name":"Livsmedelsbutik","categories":["SUPERMARKET_GROCERY","CONVENIENCE_STORE","MARKET"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","DELIVERIES","CURBSIDE_PICKUP"],"comment":"Leverans och upphämtning gäller främst större butiker."},{"name":"Stormarknad","categories":["SUPERMARKET_GROCERY","DEPARTMENT_STORE"],"patterns":["maxi","stormarknad","city gross","stora coop","coop forum"],"always":["CREDIT_CARDS","WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","AIR_CONDITIONING"],"often":["RESTROOMS","DELIVERIES","CURBSIDE_PICKUP"],"comment":""},{"name":"Klädbutik","categories":["FASHION_AND_CLOTHING"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Elektronikbutik","categories":["ELECTRONICS"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","DELIVERIES","CURBSIDE_PICKUP"],"comment":""},{"name":"Bygghandel och järnhandel","categories":["HARDWARE_STORE"],"patterns":[],"always":["CREDIT_CARDS","PARKING_FOR_CUSTOMERS"],"often":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","DELIVERIES","CURBSIDE_PICKUP"],"comment":""},{"name":"Möbelvaruhus","categories":["FURNITURE_HOME_STORE"],"patterns":[],"always":["CREDIT_CARDS","WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","DELIVERIES"],"often":["RESTROOMS"],"comment":""},{"name":"Sport- och fritidsbutik","categories":["SPORTING_GOODS"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Apotek","categories":["PHARMACY"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Systembolaget","categories":[],"patterns":["systembolaget"],"always":["CREDIT_CARDS","WHEELCHAIR_ACCESSIBLE"],"often":[],"comment":""},{"name":"Bensinstation","categories":["GAS_STATION"],"patterns":[],"always":["CREDIT_CARDS"],"often":["RESTROOMS","PARKING_FOR_CUSTOMERS","TAKE_AWAY"],"comment":""},{"name":"Bank","categories":["BANK_FINANCIAL"],"patterns":[],"always":["RESERVATIONS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":"Många kontor är kontantfria. Betalkort gäller inte."},{"name":"Post- och paketombud","categories":["POST_OFFICE"],"patterns":[],"always":["CREDIT_CARDS"],"often":[],"comment":"Ligger ofta i en annan butik. Services följer då butiken."},{"name":"Vårdcentral och läkare","categories":["DOCTOR_CLINIC"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","RESERVATIONS","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS"],"comment":""},{"name":"Tandläkare","categories":["DOCTOR_CLINIC"],"patterns":["tand","dental"],"always":["CREDIT_CARDS","RESTROOMS","RESERVATIONS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Sjukhus","categories":["HOSPITAL_URGENT_CARE"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","AIR_CONDITIONING"],"often":["WI_FI"],"comment":""},{"name":"Frisör och skönhetssalong","categories":["PERSONAL_CARE"],"patterns":[],"always":["CREDIT_CARDS","RESERVATIONS"],"often":[],"comment":""},{"name":"Gym och träningscenter","categories":["GYM_FITNESS"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","WI_FI","RESERVATIONS","AIR_CONDITIONING"],"comment":""},{"name":"Bilverkstad","categories":["GARAGE_AUTOMOTIVE_SHOP"],"patterns":[],"always":["CREDIT_CARDS","RESERVATIONS"],"often":["RESTROOMS","PARKING_FOR_CUSTOMERS"],"comment":""},{"name":"Biltvätt","categories":["CAR_WASH"],"patterns":[],"always":["CREDIT_CARDS"],"often":[],"comment":"Drive-through används inte för biltvätt."},{"name":"Biograf och teater","categories":["MOVIE_THEATER","THEATER","PERFORMING_ARTS_VENUE"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS","RESERVATIONS"],"often":["WHEELCHAIR_ACCESSIBLE","AIR_CONDITIONING"],"comment":""},{"name":"Museum","categories":["MUSEUM","ART_GALLERY"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Bibliotek","categories":["LIBRARY"],"patterns":[],"always":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI"],"often":[],"comment":""},{"name":"Köpcentrum","categories":["SHOPPING_CENTER"],"patterns":[],"always":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS"],"often":["WI_FI"],"comment":"Gäller själva köpcentret, inte butikerna i det."},{"name":"Laddstation","categories":["CHARGING_STATION"],"patterns":[],"always":["PARKING_FOR_CUSTOMERS"],"often":[],"comment":"Betalsätt anges i laddstationens egna fält, inte som Services."},{"name":"Skola","categories":["SCHOOL"],"patterns":[],"always":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS"],"comment":""}],"chains":[{"name":"McDonald's","patterns":["mcdonald's"],"type":"Snabbmatsrestaurang","always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI","TAKE_AWAY","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS","OUTSIDE_SEATING","DRIVETHROUGH"],"comment":"Drive-through saknas ofta i stadskärnor och gallerior, därför Ofta."},{"name":"MAX","patterns":["mcdonald's"],"type":"Snabbmatsrestaurang","always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI","TAKE_AWAY","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS","OUTSIDE_SEATING","DRIVETHROUGH"],"comment":"Drive-through saknas ofta i stadskärnor och gallerior, därför Ofta."},{"name":"ChopChop","patterns":["mcdonald's"],"type":"Snabbmatsrestaurang","always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","TAKE_AWAY","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS","WI_FI","OUTSIDE_SEATING","DRIVETHROUGH"],"comment":""}]}/*END_WPI_BUNDLED_PROFILES*/;
+const WPI_BUNDLED_PROFILES=/*WPI_BUNDLED_PROFILES*/{"format":2,"synced":"2026-12-12T12:21:36+00:00","source":"Google-arket WPI – Standardservices per verksamhetstyp","types":[{"name":"Apotek","categories":["PHARMACY"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Bageri","categories":["BAKERY"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Bank","categories":["BANK_FINANCIAL"],"patterns":[],"always":["RESERVATIONS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":"Många kontor är kontantfria. Betalkort gäller inte."},{"name":"Bar och pub","categories":["BAR"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["RESERVATIONS","OUTSIDE_SEATING"],"comment":""},{"name":"Bensinstation","categories":["GAS_STATION"],"patterns":[],"always":["CREDIT_CARDS"],"often":["RESTROOMS","PARKING_FOR_CUSTOMERS","TAKE_AWAY"],"comment":""},{"name":"Bibliotek","categories":["LIBRARY"],"patterns":[],"always":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI"],"often":[],"comment":""},{"name":"Biltvätt","categories":["CAR_WASH"],"patterns":[],"always":["CREDIT_CARDS"],"often":[],"comment":"Drive-through används inte för biltvätt."},{"name":"Bilverkstad","categories":["GARAGE_AUTOMOTIVE_SHOP"],"patterns":[],"always":["CREDIT_CARDS","RESERVATIONS"],"often":["RESTROOMS","PARKING_FOR_CUSTOMERS"],"comment":""},{"name":"Biograf och teater","categories":["MOVIE_THEATER","THEATER","PERFORMING_ARTS_VENUE"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS","RESERVATIONS"],"often":["WHEELCHAIR_ACCESSIBLE","AIR_CONDITIONING"],"comment":""},{"name":"Bygghandel och järnhandel","categories":["HARDWARE_STORE"],"patterns":[],"always":["CREDIT_CARDS","PARKING_FOR_CUSTOMERS"],"often":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","DELIVERIES","CURBSIDE_PICKUP"],"comment":""},{"name":"Elektronikbutik","categories":["ELECTRONICS"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","DELIVERIES","CURBSIDE_PICKUP"],"comment":""},{"name":"Frisör och skönhetssalong","categories":["PERSONAL_CARE"],"patterns":[],"always":["CREDIT_CARDS","RESERVATIONS"],"often":[],"comment":""},{"name":"Gatukök och kiosk","categories":["FAST_FOOD","CONVENIENCE_STORE"],"patterns":["gatukök","grill","kiosk","korv"],"always":["CREDIT_CARDS","TAKE_AWAY"],"often":[],"comment":"Toalett antas inte."},{"name":"Gym och träningscenter","categories":["GYM_FITNESS"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","WI_FI","RESERVATIONS","AIR_CONDITIONING"],"comment":""},{"name":"Hotell","categories":["HOTEL","HOSTEL","BED_AND_BREAKFAST"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS","WI_FI","RESERVATIONS"],"often":["WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","AIR_CONDITIONING"],"comment":""},{"name":"Kafé","categories":["CAFE"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["WHEELCHAIR_ACCESSIBLE","WI_FI","TAKE_AWAY","OUTSIDE_SEATING"],"comment":""},{"name":"Klädbutik","categories":["FASHION_AND_CLOTHING"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Köpcentrum","categories":["SHOPPING_CENTER"],"patterns":[],"always":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS"],"often":["WI_FI"],"comment":"Gäller själva köpcentret, inte butikerna i det."},{"name":"Laddstation","categories":["CHARGING_STATION"],"patterns":[],"always":["PARKING_FOR_CUSTOMERS"],"often":[],"comment":"Betalsätt anges i laddstationens egna fält, inte som Services."},{"name":"Livsmedelsbutik","categories":["SUPERMARKET_GROCERY","CONVENIENCE_STORE","MARKET"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","DELIVERIES","CURBSIDE_PICKUP"],"comment":"Leverans och upphämtning gäller främst större butiker."},{"name":"Museum","categories":["MUSEUM","ART_GALLERY"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Möbelvaruhus","categories":["FURNITURE_HOME_STORE"],"patterns":[],"always":["CREDIT_CARDS","WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","DELIVERIES"],"often":["RESTROOMS"],"comment":""},{"name":"Pizzeria","categories":["RESTAURANT","FAST_FOOD"],"patterns":["pizz"],"always":["CREDIT_CARDS","TAKE_AWAY"],"often":["RESTROOMS","DELIVERIES"],"comment":""},{"name":"Post- och paketombud","categories":["POST_OFFICE"],"patterns":[],"always":["CREDIT_CARDS"],"often":[],"comment":"Ligger ofta i en annan butik. Services följer då butiken."},{"name":"Restaurang","categories":["RESTAURANT"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS"],"often":["WHEELCHAIR_ACCESSIBLE","WI_FI","RESERVATIONS","TAKE_AWAY","DELIVERIES","OUTSIDE_SEATING","AIR_CONDITIONING"],"comment":"Toalett gäller servering på plats."},{"name":"Sjukhus","categories":["HOSPITAL_URGENT_CARE"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","AIR_CONDITIONING"],"often":["WI_FI"],"comment":""},{"name":"Skola","categories":["SCHOOL"],"patterns":[],"always":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS"],"comment":""},{"name":"Snabbmatsrestaurang","categories":["FAST_FOOD"],"patterns":[],"always":["CREDIT_CARDS","TAKE_AWAY"],"often":["RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI","DELIVERIES","OUTSIDE_SEATING","DRIVETHROUGH"],"comment":"Drive-through främst vid infartsleder och externa handelsområden."},{"name":"Sport- och fritidsbutik","categories":["SPORTING_GOODS"],"patterns":[],"always":["CREDIT_CARDS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Stormarknad","categories":["SUPERMARKET_GROCERY","DEPARTMENT_STORE"],"patterns":["maxi","stormarknad","city gross","stora coop","coop forum"],"always":["CREDIT_CARDS","WHEELCHAIR_ACCESSIBLE","PARKING_FOR_CUSTOMERS","AIR_CONDITIONING"],"often":["RESTROOMS","DELIVERIES","CURBSIDE_PICKUP"],"comment":""},{"name":"Systembolaget","categories":[],"patterns":["systembolaget"],"always":["CREDIT_CARDS","WHEELCHAIR_ACCESSIBLE"],"often":[],"comment":""},{"name":"Tandläkare","categories":["DOCTOR_CLINIC"],"patterns":["tand","dental"],"always":["CREDIT_CARDS","RESTROOMS","RESERVATIONS"],"often":["WHEELCHAIR_ACCESSIBLE"],"comment":""},{"name":"Vårdcentral och läkare","categories":["DOCTOR_CLINIC"],"patterns":[],"always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","RESERVATIONS","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS"],"comment":""}],"chains":[{"name":"ChopChop","patterns":["chopchop"],"type":"Snabbmatsrestaurang","typeNames":["Snabbmatsrestaurang"],"always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","TAKE_AWAY","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS","WI_FI","OUTSIDE_SEATING","DRIVETHROUGH"],"comment":""},{"name":"MAX","patterns":["max"],"type":"Snabbmatsrestaurang","typeNames":["Snabbmatsrestaurang"],"always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI","TAKE_AWAY","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS","OUTSIDE_SEATING","DRIVETHROUGH"],"comment":"Drive-through saknas ofta i stadskärnor och gallerior, därför Ofta."},{"name":"McDonald's","patterns":["mcdonald's"],"type":"Snabbmatsrestaurang","typeNames":["Snabbmatsrestaurang"],"always":["CREDIT_CARDS","RESTROOMS","WHEELCHAIR_ACCESSIBLE","WI_FI","TAKE_AWAY","AIR_CONDITIONING"],"often":["PARKING_FOR_CUSTOMERS","OUTSIDE_SEATING","DRIVETHROUGH"],"comment":"Drive-through saknas ofta i stadskärnor och gallerior, därför Ofta."}]}/*END_WPI_BUNDLED_PROFILES*/;
 let wpiServiceProfiles=WPI_BUNDLED_PROFILES,wpiServiceProfilesSource='inbyggd';
 // Apostrofer tas bort så att McDonald's och McDonalds matchar varandra.
 const wpiProfileText=x=>' '+String(x??'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/['\u2019\u00b4`]/g,'').replace(/[^a-z0-9]+/g,' ').trim()+' ';
@@ -2937,7 +2994,7 @@ const wpiServiceIds=new Set(wmeServices.map(([id])=>id));
 function wpiValidProfiles(data){
  const okServices=list=>Array.isArray(list)&&list.every(id=>wpiServiceIds.has(id));
  const okRow=row=>row&&typeof row.name==='string'&&Array.isArray(row.patterns)&&okServices(row.always)&&okServices(row.often);
- return !!data&&data.format===1&&Array.isArray(data.types)&&Array.isArray(data.chains)&&
+ return !!data&&(data.format===1||data.format===2)&&Array.isArray(data.types)&&Array.isArray(data.chains)&&
   data.types.every(row=>okRow(row)&&Array.isArray(row.categories))&&data.chains.every(okRow);
 }
 function wpiUseProfiles(data,source){
@@ -2983,16 +3040,32 @@ function refreshServiceProfiles(force=false){
 }
 // Profilen för en plats: kedja på namn först, sedan verksamhetstyp med namnmönster, sist
 // verksamhetstyp på kategori. En typ utan kategorier matchas bara på namn.
+// 0.18.12: kedjans namnmönster måste vara hela ord (MAX träffar inte ICA Maxi), och har kedjan
+// verksamhetstyper måste platsen ha någon av deras kategorier. Träffar flera typers namnmönster
+// vinner det längsta mönstret, vid lika längd ordningen i arket.
 function serviceProfileFor(place){
  const data=wpiServiceProfiles;
  if(!data||!place)return null;
  const name=wpiProfileText(place.name);
  const categories=arr(place.categories).map(String);
- const hit=patterns=>arr(patterns).some(pattern=>{const p=wpiProfileText(pattern).trim();return p&&name.includes(p);});
- const chain=arr(data.chains).find(row=>hit(row.patterns));
+ const norm=pattern=>wpiProfileText(pattern).trim();
+ const typesByName=new Map(arr(data.types).map(row=>[String(row.name||'').trim().toLowerCase(),row]));
+ const chainCategories=row=>{
+  const names=Array.isArray(row.typeNames)?row.typeNames:String(row.type||'').split(',');
+  return names.map(typeName=>typesByName.get(String(typeName).trim().toLowerCase())).filter(Boolean).flatMap(type=>arr(type.categories));
+ };
+ const chain=arr(data.chains).find(row=>{
+  if(!arr(row.patterns).some(pattern=>{const p=norm(pattern);return p&&name.includes(' '+p+' ');}))return false;
+  const allowed=chainCategories(row);
+  return !allowed.length||allowed.some(category=>categories.includes(category));
+ });
  if(chain)return {...chain,kind:'chain'};
  const types=arr(data.types).filter(row=>!row.categories.length||row.categories.some(c=>categories.includes(c)));
- const byName=types.find(row=>row.patterns.length&&hit(row.patterns));
+ let byName=null,longest=0;
+ for(const row of types)for(const pattern of arr(row.patterns)){
+  const p=norm(pattern);
+  if(p&&name.includes(p)&&p.length>longest){longest=p.length;byName=row;}
+ }
  if(byName)return {...byName,kind:'type'};
  const byCategory=types.find(row=>!row.patterns.length&&row.categories.length);
  return byCategory?{...byCategory,kind:'type'}:null;
@@ -3058,7 +3131,7 @@ Status är exakt: SAKNAS I WME, AVVIKER, ÖVERENSSTÄMMER, KAN INTE VERIFIERAS e
 - Kategori: suggestedValue får ENDAST vara exakt ett namn i allowedCategories. Om nuvarande kategori är bäst: ÖVERENSSTÄMMER.
 ${legacyServices?`- Services: använd ENDAST dessa WME-värden: Air conditioning; Accepts credit cards; Curbside pickup; Deliveries; Drive-through; Outdoor seating; Parking for customers; Reservations; Restrooms; Take Away; Valet service; Wheelchair accessible; Wi-Fi. Tidsbokning=Reservations.`:`- Services: använd ENDAST dessa WME-värden: ${wmeServices.map(([,label])=>label).join('; ')}. Tidsbokning=Bokning.`}
 - Services ska först sökas och verifieras. Verifierade tillägg använder SAKNAS I WME eller AVVIKER och källor.
-${serviceProfileFor(v)?'- Föreslå bara Services som en källa visar, med SAKNAS I WME eller AVVIKER och källan. Gör inga egna bedömningar av Services.\n':'- Om verifiering saknas men WME:s Services är tomma eller sannolikt ofullständiga: gör en försiktig bästa bedömning för exakt verksamhet och använd MANUELL KONTROLL. suggestedValue ska endast innehålla de Services som bör läggas till; sources får vara tom och explanation ska mycket kort ange grunden.\n'}- ${serviceProfilePromptRule(r)||'Bedöm i fall till fall. Betalkort är normalt sannolikt för restauranger och butiker om inget tyder på kontantfrihet/kontant-only-undantag. Toalett är sannolikt för restaurang med servering på plats, men inte automatiskt för kiosk eller ren takeaway. För vård- och tandvårdsmottagningar är Bokning, Toalett och Rullstolsanpassat ofta sannolika, men kontrollera verksamhetens faktiska karaktär. Anta inte Leverans, Kundparkering, Wi-Fi eller andra mer varierande Services utan särskild grund.'}
+${serviceProfileFor(v)?'- Föreslå bara Services som en källa visar, med SAKNAS I WME eller AVVIKER och källan, i en enda Services-rad. Gör inga egna bedömningar av Services.\n':'- Om verifiering saknas men WME:s Services är tomma eller sannolikt ofullständiga: gör en försiktig bästa bedömning för exakt verksamhet och använd MANUELL KONTROLL. suggestedValue ska endast innehålla de Services som bör läggas till; sources får vara tom och explanation ska mycket kort ange grunden.\n'}- ${serviceProfilePromptRule(r)||'Bedöm i fall till fall. Betalkort är normalt sannolikt för restauranger och butiker om inget tyder på kontantfrihet/kontant-only-undantag. Toalett är sannolikt för restaurang med servering på plats, men inte automatiskt för kiosk eller ren takeaway. För vård- och tandvårdsmottagningar är Bokning, Toalett och Rullstolsanpassat ofta sannolika, men kontrollera verksamhetens faktiska karaktär. Anta inte Leverans, Kundparkering, Wi-Fi eller andra mer varierande Services utan särskild grund.'}
 - Varje service får förekomma högst en gång; slå ihop synonymer och föreslå aldrig en Service som redan finns i WME.
 
 ÖPPETTIDER
@@ -3180,7 +3253,7 @@ Jämför källorna med WME-uppgifterna nedan. Returnera exakt en kontroll för N
 - Beskrivning: behåll en kort, neutral och korrekt kärnbeskrivning. Annars föreslå en neutral svensk mening, helst 60–140 och högst 180 tecken. Ingen reklam, adress, telefon, URL eller öppettider.
 - Webbplatsförslag ska gå direkt till filialen när en sådan officiell sida finns och skrivas utan https://www. Källänkar ska alltid vara fullständiga HTTPS-länkar.
 - Telefon ska skrivas +46-RIKTNUMMER-NUMMER utan svensk inledande nolla. Om flera relevanta nummer finns men inget uttryckligt huvudnummer anges: välj det nummer du bedömer mest sannolikt som verksamhetens primära kontakt, använd MK, returnera numret som förslag och förklara kort osäkerheten samt alternativen.
-- Services får endast innehålla värden från allowedServices. ${serviceProfileFor(r.place)?'Föreslå bara Services som en källa visar, med SA eller AV och källan. Gör inga egna bedömningar av Services. '+serviceProfilePromptRule(r):'Sök först efter verifierat stöd. Om WME:s Services är tomma eller sannolikt ofullständiga får du göra en försiktig bästa bedömning för exakt verksamhet: använd MK, föreslå endast Services som saknas i WME, lämna källistan tom om förslaget är en bedömning och ange grunden mycket kort. '+('Betalkort är normalt sannolikt för restauranger och butiker. Toalett är sannolikt för restaurang med servering på plats, men inte automatiskt för kiosk eller ren takeaway. För vård- och tandvårdsmottagningar är Bokning, Toalett och Rullstolsanpassat ofta sannolika. Anta inte mer varierande Services utan särskild grund.')} Ta inte med dubbletter.
+- Services får endast innehålla värden från allowedServices. ${serviceProfileFor(r.place)?'Föreslå bara Services som en källa visar, med SA eller AV och källan, i en enda Services-rad. Gör inga egna bedömningar av Services. '+serviceProfilePromptRule(r):'Sök först efter verifierat stöd. Om WME:s Services är tomma eller sannolikt ofullständiga får du göra en försiktig bästa bedömning för exakt verksamhet: använd MK, föreslå endast Services som saknas i WME, lämna källistan tom om förslaget är en bedömning och ange grunden mycket kort. '+('Betalkort är normalt sannolikt för restauranger och butiker. Toalett är sannolikt för restaurang med servering på plats, men inte automatiskt för kiosk eller ren takeaway. För vård- och tandvårdsmottagningar är Bokning, Toalett och Rullstolsanpassat ofta sannolika. Anta inte mer varierande Services utan särskild grund.')} Ta inte med dubbletter.
 - Skriv en dag med avvikande veckotid på egen rad utanför daggruppen. Använd inga parenteser i tidsvärdet.
 - Ordinarie öppettider ska alltid returneras när de hittas. Om tider anges men veckodagar saknas: välj den veckodagsfördelning du bedömer mest sannolik för verksamhetstypen, använd MK, returnera det fullständiga WME-förslaget och förklara exakt vad källan inte uttryckligen anger. Använd Mån, Tis, Ons, Tor, Fre, Lör, Sön och gruppera endast sammanhängande dagar med identiska tider. Separera flera intervall samma dag med komma. Ange stängning vid midnatt som 00:00 även när källan skriver 24:00. Behåll 23:59 när källan uttryckligen anger den tiden. Utelämna stängda dagar och enstaka avvikande datum. Hela dagen skrivs \"Mån–sön: Hela dagen\".
 
@@ -4260,6 +4333,9 @@ function providerTextsFromData(v){
 
   const cached=placeId?providerTextCache.get(placeId):null;
   if(cached?.length)return cached;
+  // Providertexten läses bara när WME visar fliken Allmänt (0.18.14). Med Mer info eller
+  // Foton öppen kunde annan text med platsens namn läsas som provider.
+  if(!wmeGeneralTabVisible())return [];
 
   const fromDom=providerTextsFromDom(v)
    .filter(s=>providerDomMatchesCurrent(s,v))
@@ -4285,10 +4361,10 @@ function providerTextsFromData(v){
  function providerTextsForDisplay(v){
   const strict=providerDisplayValues(v);
   if(strict.length)return strict;
+  // WME:s DOM läses bara när fliken Allmänt visas (0.18.14).
   const relaxed=[
    ...providerTextsFromData(v),
-   ...providerTextsFromDom(v),
-   ...providerTextFromVisibleWmeSection(v)
+   ...(wmeGeneralTabVisible()?[...providerTextsFromDom(v),...providerTextFromVisibleWmeSection(v)]:[])
   ].map(cleanUiValue).filter(Boolean);
   const unique=[];
   for(const s of relaxed){
@@ -4366,7 +4442,11 @@ function providerTextsFromData(v){
 
    // WME:s provider-DOM kan uppdateras senare än övriga platsfält.
    // Läs därför om den några gånger, men acceptera bara data som verkligen
-   // matchar aktuell plats.
+   // matchar aktuell plats, och bara när fliken Allmänt visas (0.18.14).
+   if(!wmeGeneralTabVisible()){
+    if(idx+1<delays.length)providerRefreshTimer=setTimeout(()=>run(idx+1),delays[idx+1]-delays[idx]);
+    return;
+   }
    let fromDom=providerTextsFromDom(current.place)
      .filter(s=>providerDomMatchesCurrent(s,current.place))
      .filter(s=>providerTextComplete(s,current.place));
@@ -5606,7 +5686,7 @@ function currentFieldValue(r,key){
    if(!selectable.has(key))return `<div style="padding:4px 4px 4px 0;font-weight:600;line-height:1.18">${esc(label)}</div>`;
    const off=skipped.has(key);
    // Rutan står högerjusterad, så att fältnamnen förblir vänsterställda i en rak kolumn.
-   return `<label style="padding:4px 4px 4px 0;font-weight:600;line-height:1.18;display:flex;gap:3px;align-items:flex-start;justify-content:space-between;cursor:pointer" title="${off?'Hoppas över vid Lägg in alla. Kryssa i för att ta med fältet.':'Bocka ur för att hoppa över fältet vid Lägg in alla.'}"><span style="min-width:0;${off?'text-decoration:line-through;color:#7b8790':''}">${esc(label)}</span><input type="checkbox" data-wpi-skip-field="${esc(key)}" ${off?'':'checked'} style="margin:1px 0 0;flex:0 0 auto;width:12px;height:12px"></label>`;
+   return `<label style="padding:4px 4px 4px 0;font-weight:600;line-height:1.18;display:flex;gap:3px;align-items:flex-start;justify-content:space-between;cursor:pointer" title="${off?'Hoppas över vid Alla → WME. Kryssa i för att ta med fältet.':'Bocka ur för att hoppa över fältet vid Alla → WME.'}"><span style="min-width:0;${off?'text-decoration:line-through;color:#7b8790':''}">${esc(label)}</span><input type="checkbox" data-wpi-skip-field="${esc(key)}" ${off?'':'checked'} style="margin:1px 0 0;flex:0 0 auto;width:12px;height:12px"></label>`;
   };
   // Adressrader där någon AI föreslår ett annat värde än WME, och service providers med en
   // annan adress än WME, får ljusröd bakgrund (0.18.7).
@@ -5635,14 +5715,17 @@ function currentFieldValue(r,key){
     <div style="display:grid;grid-template-columns:${cols};gap:0;padding-top:5px">
      <div></div>
      <div class="wpi-ai-column">${editing
-      ?'<div style="display:flex;gap:4px;flex-wrap:wrap"><button type="button" data-wpi-edit-apply style="font-weight:700">Lägg in i WME</button><button type="button" data-wpi-edit-cancel>Avbryt</button></div>'
+      ?'<div style="display:flex;gap:4px;flex-wrap:wrap"><button type="button" data-wpi-edit-apply title="Lägg in de ändrade fälten i WME – spara sedan i WME" aria-label="Lägg in de ändrade fälten i WME">→ WME</button><button type="button" data-wpi-edit-cancel>Avbryt</button></div>'
       :'<button type="button" data-wpi-edit title="Redigera alla WME-fält på en gång">Redigera</button>'}</div>
      ${aiCols.map(c=>{
       const keys=columnKeys.get(c.key)||[];
       const chosen=keys.filter(key=>!skipped.has(key));
       const partial=chosen.length<keys.length;
-      const text=partial?`Lägg in valda (${chosen.length})`:'Lägg in alla';
-      return `${beforeAiColumn(c)}<div class="wpi-ai-column ${c.closed?'wpi-ai-closed-cell':''}"><button type="button" data-wpi-apply-source="${esc(c.key)}" ${partial&&!chosen.length?'disabled':''} ${c.closed?'title="AI anger permanent stängd – kontrollera verksamhetsstatus före inläggning"':''} aria-label="${esc(text)} från ${esc(c.label)}">${text}</button></div>`;
+      // Kortare knapptexter (0.18.15). Hela texten visas vid hovring och läses upp av skärmläsare.
+      const text=partial?`Valda (${chosen.length}) → WME`:'Alla → WME';
+      const full=(partial?`Lägg in valda förslag (${chosen.length})`:'Lägg in alla förslag')+' från '+c.label+' i WME – spara sedan i WME';
+      const title=c.closed?'AI anger permanent stängd – kontrollera verksamhetsstatus före inläggning. '+full:full;
+      return `${beforeAiColumn(c)}<div class="wpi-ai-column ${c.closed?'wpi-ai-closed-cell':''}"><button type="button" data-wpi-apply-source="${esc(c.key)}" ${partial&&!chosen.length?'disabled':''} title="${esc(title)}" aria-label="${esc(full)}">${esc(text)}</button></div>`;
      }).join('')}
     </div>
     <details style="font-size:10px;margin-top:5px;color:#59666e">
@@ -6481,29 +6564,53 @@ async function addGoogleProvider(){
   return false;
  }
 
- async function openGeneralTab(){
-  const generalVisible=()=>{
-   if(document.querySelector('.charging-station-network-control-autocomplete'))return true;
-   return deepQueryAll('div,span,wz-label')
-    .filter(visibleElement)
-    .some(el=>['externalproviders','locationinvenue','network'].includes(norm(cleanUiValue(el.textContent))));
-  };
-
-  if(generalVisible())return;
-
-  const tab=deepQueryAll('button,wz-button,wz-tab,[role="tab"],a,span,div')
-   .filter(visibleElement)
+ // Fliken Allmänt i WME:s redigeringspanel. Den känns igen på rubrikerna i fliken, eftersom
+ // WME inte markerar vald flik på ett sätt som WPI kan läsa. Listorna ligger i funktionerna,
+ // eftersom providerDisplayValues kan anropas innan den här delen av skriptet har körts.
+ function wmeGeneralTabVisible(){
+  if(document.querySelector('.charging-station-network-control-autocomplete'))return true;
+  const labels=['externalproviders','alternativanamn','alternatenames','alternativenames',
+   'entrepunkter','entrypoints','lasniva','locklevel','locationinvenue','network'];
+  // Texten kontrolleras före synligheten, som kräver getComputedStyle per element.
+  return deepQueryAll('div,span,wz-label')
+   .filter(el=>labels.includes(norm(cleanUiValue(el.textContent))))
+   .some(visibleElement);
+ }
+ function wmeGeneralTab(){
+  return deepQueryAll('button,wz-button,wz-tab,[role="tab"],a,span,div')
+   .filter(x=>['allmant','general'].includes(norm(cleanUiValue(x.textContent))))
    .filter(x=>!x.closest?.('#wpi-se-panel'))
-   .find(x=>norm(cleanUiValue(x.textContent))==='allmant');
-
+   .find(visibleElement);
+ }
+ async function openGeneralTab(){
+  if(wmeGeneralTabVisible())return;
+  const tab=wmeGeneralTab();
   if(!tab)throw Error('Hittade inte fliken Allmänt i WME.');
   tab.click();
 
   for(let i=0;i<25;i++){
    await sleep(100);
-   if(generalVisible())return;
+   if(wmeGeneralTabVisible())return;
   }
   throw Error('Allmänt-fliken öppnades men innehållet blev inte tillgängligt.');
+ }
+ // Allmänt vid platsbyte (0.18.14). WME öppnar den flik som senast var öppen. När en ny plats
+ // markeras byter WPI till Allmänt, där namn, adress och External providers finns. Högst två
+ // klick inom 4 s, och bara för den plats som just markerades: byter du själv flik efteråt
+ // står den kvar.
+ async function showGeneralTabForSelection(id){
+  const token=showGeneralTabForSelection.token=(showGeneralTabForSelection.token||0)+1;
+  const started=Date.now();
+  let clicks=0;
+  while(Date.now()-started<4000){
+   await sleep(clicks?300:200);
+   if(token!==showGeneralTabForSelection.token||selectedVenueId()!==id)return;
+   if(wmeGeneralTabVisible())return;
+   if(clicks>=2)continue;
+   const tab=wmeGeneralTab();
+   if(tab){tab.click();clicks++;}
+  }
+  if(token===showGeneralTabForSelection.token&&selectedVenueId()===id)wpiDiag('wme-general-tab-missing',{clicks});
  }
  async function openChargersTab(){
   if(deepQueryAll('wz-card.ev-charger-item').some(visibleElement) || deepQueryAll('wz-alert').some(x=>/can.?t edit chargers/i.test(cleanUiValue(x.textContent))))return;
@@ -7243,7 +7350,7 @@ async function writeProposalToWme(key,options={}){
    if(!failed.length)wmeEdit=null;
    paint();
    note(failed.length
-    ?`${ok.length} fält inlagda. ${failed.length} misslyckades: ${failed.join(' | ')}. Rätta och klicka Lägg in i WME igen.`
+    ?`${ok.length} fält inlagda. ${failed.length} misslyckades: ${failed.join(' | ')}. Rätta och klicka → WME igen.`
     :`${ok.length} fält inlagda. Kontrollera och tryck sedan WME:s Spara.`);
   });
  }
@@ -7406,7 +7513,7 @@ async function writeProposalToWme(key,options={}){
    wmeEdit.values[key]=text;
    paint();
    content.querySelector(`[data-wpi-edit-field="${key}"]`)?.focus();
-   note((WPI_EDIT_LABELS[key]||key)+' är ifyllt. Justera vid behov och klicka Lägg in i WME.');
+   note((WPI_EDIT_LABELS[key]||key)+' är ifyllt. Justera vid behov och klicka → WME.');
    return;
   }
   runWmeWrite(async()=>{
@@ -8857,7 +8964,10 @@ async function writeProposalToWme(key,options={}){
    }
    const {place}=freshAiContextFromSelection();
    const id=String(place.id);
-   if(previousPlaceId!==id)el('ai-input').value='';
+   if(previousPlaceId!==id){
+    el('ai-input').value='';
+    showGeneralTabForSelection(id).catch(error=>wpiDiag('wme-general-tab-error',{message:String(error?.message||error).slice(0,160)}));
+   }
    invalidateChargingReadCache();
    providerTextCache.delete(id);
    scheduleProviderRefresh(id);
@@ -10522,6 +10632,15 @@ async function writeProposalToWme(key,options={}){
   }catch(error){wpiDiag('map-status-events-error',{message:String(error?.message||error)});}
  }catch(e){console.warn('[WPI] Kunde inte följa WME-sparningar',e);}
  sdk.Events.on({eventName:'wme-selection-changed',eventHandler:refresh});
+ // Saknas providertexten läses den om efter ett klick i WME, till exempel på fliken Allmänt.
+ document.addEventListener('click',event=>{
+  try{
+   if(!current||event.target?.closest?.('#wpi-se-panel'))return;
+   const id=String(current.place?.id||'');
+   if(!id||providerTextCache.get(id)?.length||!arr(current.place?.externalProviderIds).length)return;
+   setTimeout(()=>{if(String(current?.place?.id||'')===id&&!providerTextCache.get(id)?.length)scheduleProviderRefresh(id);},300);
+  }catch(_){}
+ },true);
  sdk.Events.on({eventName:'wme-map-data-loaded',eventHandler:()=>{
   if(!current)refresh();
   const ov=document.getElementById('wpi-map-status-overlay');
