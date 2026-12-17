@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.19
+// @version      0.18.25
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -33,7 +33,7 @@
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.19';
+const WPI_DIAG_VERSION='0.18.25';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -508,7 +508,38 @@ if(location.hostname==='gemini.google.com'){
   const substantiveDiscovery=text=>String(text||'').length>=150||/https?:\/\/|\|/.test(String(text||''));
   const turnSelector='user-query,model-response';
   const normalizedText=value=>String(value||'').replace(/\s+/g,'');
-  const readText=element=>String(element?.value??element?.innerText??element?.textContent??'').trim();
+  // Ett skrivfält med contenteditable läses som text (0.18.22). Ett nytt Gemini-skrivfält kan ha
+  // en egen value-egenskap som är tom fast texten står i fältet.
+  const readText=element=>String((element?.getAttribute?.('contenteditable')==='true'?
+   (element?.innerText??element?.textContent):(element?.value??element?.innerText??element?.textContent))??'').trim();
+  // Skrivfältets text (0.18.20). Gemini kan formatera om text i skrivfältet, till exempel göra
+  // "- " till punktlistor eller byta tecken, så att den exakta jämförelsen inte stämmer fast hela
+  // frågan står där. Godta därför också samma bokstäver och siffror i samma ordning. En kortad
+  // eller annan fråga fångas fortfarande.
+  const promptLetters=value=>String(value||'').normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
+  const editorHolds=(editor,text)=>{
+   const shown=readText(editor);
+   if(normalizedText(shown)===normalizedText(text))return true;
+   const key=promptLetters(text);
+   return !!key&&promptLetters(shown)===key;
+  };
+  // Diagnos utan fråge- eller sidtext: längder, första skillnaden och tecknens kodpunkter.
+  const editorDifference=(editor,text,phase,fill)=>{
+   const shown=normalizedText(readText(editor)),expected=normalizedText(text);
+   const editors=availableEditors();
+   let at=0;
+   while(at<shown.length&&at<expected.length&&shown[at]===expected[at])at++;
+   const code=value=>value?'U+'+value.codePointAt(0).toString(16).toUpperCase().padStart(4,'0'):'';
+   wpiDiag('gemini-editor-text-differs',{phase,expectedChars:expected.length,shownChars:shown.length,firstDiffAt:at,
+    expectedChar:code(expected[at]),shownChar:code(shown[at]),lettersShown:promptLetters(shown).length,lettersExpected:promptLetters(expected).length,
+    // Skrivfältets uppbyggnad (0.18.21), utan text: element, klasser och hur texten fylldes i.
+    tag:String(editor?.tagName||'').toLowerCase(),cls:String(editor?.className||'').slice(0,80),
+    editable:String(editor?.getAttribute?.('contenteditable')??''),role:String(editor?.getAttribute?.('role')||''),
+    connected:!!editor?.isConnected,editors:editors.length,first:editors[0]===editor,
+    innerTextChars:String(editor?.innerText??'').length,textContentChars:String(editor?.textContent??'').length,
+    children:Number(editor?.childElementCount||0),method:fill?.method||'',execReturned:fill?.execReturned??null,
+    attempts:fill?.attempts||'',pasteHandled:fill?.pasteHandled??null,waitedMs:fill?.waitedMs??null,valueChars:editor&&'value' in editor?String(editor.value??'').length:null},chatJob.token);
+  };
   const responseText=response=>{
    const content=response.querySelector('message-content,.model-response-text,.markdown')||response;
    return readText(content)||String(content.textContent||'').trim();
@@ -651,12 +682,80 @@ if(location.hostname==='gemini.google.com'){
    }
    document.execCommand('selectAll',false,null);
    const execReturned=!!document.execCommand('insertText',false,text);
-   if(normalizedText(readText(editor))!==normalizedText(text)){
+   if(!editorHolds(editor,text)){
     editor.textContent=text;
     editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));
     return {method:'textContent',execReturned,...focus};
    }
    return {method:'execCommand',execReturned,...focus};
+  };
+  // Fyll i och vänta tills skrivfältet visar texten (0.18.22). Sedan den 16 december 2026 var
+  // Geminis skrivfält tomt direkt efter ifyllningen, också efter reserven med textContent
+  // (gemini-editor-text-differs med shownChars 0). Ett skrivfält som uppdaterar texten en stund
+  // efter insertText och tar bort text som skrivs direkt i sidan ger just det. Ordningen är nu
+  // insertText, inklistring och sist textContent, med en kort väntan efter varje försök.
+  const fillEditorVerified=async(editor,text)=>{
+   const started=Date.now();
+   const holding=()=>{
+    if(editor?.isConnected&&editorHolds(editor,text))return editor;
+    const live=availableEditors()[0];
+    return live&&live!==editor&&editorHolds(live,text)?live:null;
+   };
+   // Gemini bytte ut skrivfältet mot ett tomt: avbryt, så att fliken laddas om.
+   const replacedNow=()=>!editor.isConnected&&!holding();
+   const waitFor=async ms=>{
+    const until=Date.now()+ms;
+    while(Date.now()<until){
+     const found=holding();
+     if(found||replacedNow())return found;
+     await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    return holding();
+   };
+   editor.focus();
+   const focus={hasFocus:document.hasFocus(),
+    activeIsEditor:document.activeElement===editor||editor.getRootNode?.()?.activeElement===editor};
+   const attempts=[];
+   let execReturned=null,found=null,pasteHandled=null;
+   const result=()=>({method:attempts.at(-1),attempts:attempts.join('>'),execReturned,pasteHandled,
+    waitedMs:Date.now()-started,ok:!!found,replaced:!found&&replacedNow(),editor:found||editor,...focus});
+   if(editor.matches?.('textarea,input')){
+    const descriptor=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(editor),'value');
+    descriptor?.set?.call(editor,text);
+    if(editor.value!==text)editor.value=text;
+    editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));
+    editor.dispatchEvent(new Event('change',{bubbles:true}));
+    attempts.push('value');
+    found=await waitFor(1000);
+   }else{
+    try{
+     document.execCommand('selectAll',false,null);
+     execReturned=!!document.execCommand('insertText',false,text);
+    }catch(_){execReturned=false;}
+    attempts.push('execCommand');
+    // Gemini kan visa texten först en stund efter insertText. Ett nej från Chrome betyder att inget lades in.
+    found=await waitFor(execReturned?1500:200);
+    if(!found&&replacedNow())return result();
+    if(!found&&typeof DataTransfer==='function'&&typeof ClipboardEvent==='function'){
+     try{
+      editor.focus();
+      document.execCommand('selectAll',false,null);
+      const data=new DataTransfer();
+      data.setData('text/plain',text);
+      pasteHandled=!editor.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true,composed:true}));
+      attempts.push('paste');
+      found=await waitFor(pasteHandled?1500:200);
+     }catch(_){attempts.push('paste-failed');}
+    }
+    if(!found&&replacedNow())return result();
+    if(!found){
+     editor.textContent=text;
+     editor.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:text}));
+     attempts.push('textContent');
+     found=await waitFor(800);
+    }
+   }
+   return result();
   };
   // Gemini kan visa en skickad fråga med fet stil och listor men utan Markdown-tecknen.
   // Jämför därför utan blanksteg och vanliga Markdown-tecken på båda sidor.
@@ -705,7 +804,7 @@ if(location.hostname==='gemini.google.com'){
    return global.length===1?{button:global[0],scoped:false}:null;
   };
   const editorIsLive=(editor,promptText)=>!!editor?.isConnected&&availableEditors().includes(editor)&&
-   normalizedText(readText(editor))===normalizedText(promptText);
+   editorHolds(editor,promptText);
   // Diagnos utan fråge- eller sidtext.
   const sendSnapshot=(editor,promptText,beforeQueries)=>{
    const live=availableEditors()[0]||null;
@@ -783,6 +882,178 @@ if(location.hostname==='gemini.google.com'){
    lastAnswerIssue=firstIssue||'JSON-objekt saknas i Geminis slutsvar.';
    lastAnswerParsed=parsedAny;
    return '';
+  };
+  // Reserv (0.18.23): Gemini slutade i december 2026 visa frågor och svar som user-query och
+  // model-response. WPI letar då efter WPI-JSON var som helst på sidan utanför skrivfältet.
+  // Här godtas bara ett helt giltigt svar med rätt schema, rätt plats-ID och kontrollrader.
+  // Frågans egen JSON-mall har tomma kontrollrader och underkänns alltid.
+  const wpiJsonSlices=text=>{
+   const value=String(text||''),slices=[];
+   for(const match of [...value.matchAll(/\{\s*"schemaVersion"\s*:/g)].slice(-16)){
+    let depth=0,quoted=false,escaped=false;
+    const limit=Math.min(value.length,match.index+128000);
+    for(let i=match.index;i<limit;i++){
+     const char=value[i];
+     if(quoted){
+      if(escaped)escaped=false;
+      else if(char==='\\')escaped=true;
+      else if(char==='"')quoted=false;
+     }else if(char==='"')quoted=true;
+     else if(char==='{')depth++;
+     else if(char==='}'&&--depth===0){slices.push(value.slice(match.index,i+1));break;}
+    }
+   }
+   return slices;
+  };
+  const outsideEditor=element=>!element.closest?.('[contenteditable="true"],textarea,rich-textarea');
+  // Textnoder som innehåller platsens ID, utanför skript, stilar och skrivfältet.
+  const placeIdTextNodes=(limit=8)=>{
+   const id=String(chatJob.placeId),found=[];
+   if(!id)return found;
+   for(const root of deepRoots()){
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    for(let text=walker.nextNode();text&&found.length<limit;text=walker.nextNode()){
+     const parent=text.parentElement;
+     if(parent&&text.nodeValue.includes(id)&&!parent.closest('script,style')&&outsideEditor(parent))found.push(parent);
+    }
+   }
+   return found;
+  };
+  // 0.18.24: Geminis nya sida kan visa svaret som en rad med många span-element i stället för
+  // pre/code. Då bryter innerText texten på flera rader och JSON-raden går sönder. Därför
+  // läses också textContent från de element som innehåller platsens ID.
+  const hitTextSource=parent=>{
+   for(let element=parent,level=0;element&&level<14;level++,element=element.parentElement){
+    if(element===document.body||element===document.documentElement)break;
+    const text=String(element.textContent||'');
+    if(text.includes('"schemaVersion"')&&wpiJsonSlices(text).length)return {kind:'id-text',node:element,text,level};
+   }
+   return null;
+  };
+  const fallbackSources=()=>{
+   const sources=[];
+   for(const node of deepQueryAll('pre,code'))if(outsideEditor(node))sources.push({kind:'code',node,text:String(node.textContent||'')});
+   const seen=new Set();
+   for(const parent of placeIdTextNodes()){
+    const source=hitTextSource(parent);
+    if(source&&!seen.has(source.node)){seen.add(source.node);sources.push(source);}
+   }
+   if(document.body)sources.push({kind:'page',node:document.body,text:String(document.body.innerText??document.body.textContent??'')});
+   return sources;
+  };
+  let fallbackKey='',fallbackFound=null;
+  const fallbackAnswer=()=>{
+   const items=fallbackSources().flatMap(source=>wpiJsonSlices(source.text).map(slice=>({...source,slice})));
+   const key=JSON.stringify(items.map(item=>item.slice));
+   if(key===fallbackKey)return fallbackFound;
+   fallbackKey=key;fallbackFound=null;
+   // Frågans mall ger alltid ett tolkningsfel. Det ska inte påverka svarets felorsak eller loggen.
+   const saved=[lastAnswerIssue,lastAnswerParsed,jsonShapeLogged];
+   jsonShapeLogged=true;
+   try{
+    for(const item of items){
+     const answer=readAnswer([item.slice]);
+     if(answer){fallbackFound={answer,raw:item.slice,kind:item.kind,node:item.node};break;}
+    }
+   }finally{[lastAnswerIssue,lastAnswerParsed,jsonShapeLogged]=saved;}
+   return fallbackFound;
+  };
+  // Diagnos utan fråge- eller sidtext: elementnamn och klassnamn (siffror maskade).
+  const nodePath=node=>{
+   const parts=[];
+   for(let element=node,depth=0;element&&depth<10;depth++){
+    if(element.nodeType===1){
+     if(element===document.body||element===document.documentElement)break;
+     const classes=[...(element.classList||[])].slice(0,2).map(name=>name.replace(/\d/g,'#').slice(0,30));
+     parts.push(element.tagName.toLowerCase()+(element.id?'#'+element.id.replace(/\d/g,'#').slice(0,30):'')+(classes.length?'.'+classes.join('.'):''));
+    }
+    element=element.parentElement||element.getRootNode?.()?.host||null;
+   }
+   return parts.join(' < ');
+  };
+  // 0.18.25: Geminis nya sida kan visa ett JSON-kodblock som ett träd, med knapparna "Tree" och
+  // "Kod". Trädet innehåller ingen JSON-text. WPI klickar då på "Kod" i JSON-rutan, så att
+  // svaret visas som text. Bara en Kod-knapp som sitter bredvid en Tree-knapp räknas.
+  const viewControlSelector='button,[role="tab"],[role="radio"],[role="button"],[role="option"],[role="switch"]';
+  const controlLabels=element=>[element.textContent,element.getAttribute?.('aria-label'),element.getAttribute?.('title')]
+   .map(value=>String(value||'').replace(/\s+/g,' ').trim().toLowerCase()).filter(Boolean);
+  const isCodeControl=element=>controlLabels(element).some(label=>/^(kod|code|källkod|source)$/.test(label));
+  const isTreeControl=element=>controlLabels(element).some(label=>/^(tree|träd|trädvy|tree view)$/.test(label));
+  const controlSelected=element=>['aria-selected','aria-pressed','aria-checked'].some(name=>element.getAttribute?.(name)==='true')||
+   /^(active|on|checked|selected)$/i.test(element.getAttribute?.('data-state')||'')||
+   !!element.hasAttribute?.('data-pressed')||!!element.hasAttribute?.('data-selected');
+  const controlStateKnown=element=>['aria-selected','aria-pressed','aria-checked','data-state'].some(name=>element.hasAttribute?.(name))||
+   !!element.hasAttribute?.('data-pressed')||!!element.hasAttribute?.('data-selected');
+  const jsonViewToggles=()=>{
+   const toggles=[];
+   for(const control of deepQueryAll(viewControlSelector)){
+    if(!outsideEditor(control)||!isCodeControl(control))continue;
+    let group=control.parentElement;
+    for(let level=0;group&&level<3;level++,group=group.parentElement){
+     const tree=[...group.querySelectorAll(viewControlSelector)].find(other=>other!==control&&isTreeControl(other));
+     if(tree){toggles.push({code:control,tree});break;}
+    }
+   }
+   return toggles;
+  };
+  let codeViewClicks=0,lastCodeViewClick=0;
+  const showJsonAsCode=()=>{
+   if(codeViewClicks>=3||Date.now()-lastCodeViewClick<4000)return false;
+   for(const {code,tree} of jsonViewToggles()){
+    const known=controlStateKnown(code)||controlStateKnown(tree);
+    // Kod visas redan, eller läget syns inte och knappen har redan klickats en gång.
+    if(known&&controlSelected(code)&&!controlSelected(tree))continue;
+    if(!known&&codeViewClicks)continue;
+    const before={treeSelected:controlSelected(tree),codeSelected:controlSelected(code)};
+    code.click();
+    codeViewClicks++;lastCodeViewClick=Date.now();
+    wpiDiag('gemini-json-code-view',{click:codeViewClicks,stateKnown:known,...before,
+     tag:code.tagName.toLowerCase(),role:code.getAttribute('role')||''},chatJob.token);
+    return true;
+   }
+   return false;
+  };
+  // Hur JSON-texten ser ut runt en träff, utan text: längder, antal radbrytningar och om
+  // WPI kan läsa ett helt svar ur textContent respektive innerText.
+  const answerCheck=slices=>{
+   if(!slices.length)return 'none';
+   const saved=[lastAnswerIssue,lastAnswerParsed,jsonShapeLogged];
+   jsonShapeLogged=true;
+   try{
+    let issue='';
+    for(const slice of slices){
+     if(readAnswer([slice]))return 'ok';
+     issue||=String(lastAnswerIssue||'').split(':')[0].slice(0,60);
+    }
+    return 'rejected: '+(issue||'okänd orsak');
+   }finally{[lastAnswerIssue,lastAnswerParsed,jsonShapeLogged]=saved;}
+  };
+  const probeHit=parent=>{
+   for(let element=parent,level=0;element&&level<14;level++,element=element.parentElement){
+    if(element===document.body||element===document.documentElement)break;
+    const text=String(element.textContent||'');
+    if(!text.includes('"schemaVersion"'))continue;
+    const inner=typeof element.innerText==='string'?element.innerText:'';
+    const textSlices=wpiJsonSlices(text),innerSlices=wpiJsonSlices(inner);
+    return {level,children:element.children.length,textChars:text.length,innerChars:inner.length,
+     innerNewlines:(inner.match(/\n/g)||[]).length,textSlices:textSlices.length,innerSlices:innerSlices.length,
+     text:answerCheck(textSlices),inner:answerCheck(innerSlices)};
+   }
+   return {level:-1};
+  };
+  const chatStructure=()=>{
+   const tags=new Map(),roots=deepRoots();
+   for(const root of roots)for(const element of root.querySelectorAll('*')){
+    const tag=element.tagName.toLowerCase();
+    if(tag.includes('-'))tags.set(tag,(tags.get(tag)||0)+1);
+   }
+   const hits=placeIdTextNodes(4);
+   return {customTags:[...tags].sort((a,b)=>b[1]-a[1]).slice(0,30).map(([tag,count])=>tag+':'+count),
+    shadowRoots:roots.length-1,iframes:deepQueryAll('iframe').length,code:deepQueryAll('pre,code').length,
+    turns:deepQueryAll(turnSelector).length,placeIdHits:hits.map(nodePath),probes:hits.map(probeHit),
+    jsonViews:jsonViewToggles().map(({code,tree})=>({code:controlSelected(code),tree:controlSelected(tree),
+     known:controlStateKnown(code)||controlStateKnown(tree)})),codeViewClicks,
+    indicators:activeIndicators(),hidden:document.hidden,path:location.pathname.replace(/[0-9a-z_-]{8,}/gi,'…')};
   };
 
   void (async()=>{
@@ -956,8 +1227,7 @@ if(location.hostname==='gemini.google.com'){
      }
      if(!jobIsActive())return {state:'inactive'};
      const live=availableEditors()[0]||null;
-     const liveText=live?normalizedText(readText(live)):'';
-     if(deepQueryAll('user-query').length===beforeQueries&&liveText===promptKey&&!responseGenerating())
+     if(deepQueryAll('user-query').length===beforeQueries&&live&&editorHolds(live,promptText)&&!responseGenerating())
       return {state:'not-sent',live};
      return {state:'unclear'};
     };
@@ -986,7 +1256,7 @@ if(location.hostname==='gemini.google.com'){
          live.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'deleteContentBackward',data:null}));
         }
         const fill=fillEditor(live,promptText);
-        if(normalizedText(readText(live))!==promptKey)return null;
+        if(!editorHolds(live,promptText))return null;
         const found=sendButtonFor(live);
         if(!found)return null;
         click(found.button);
@@ -1131,13 +1401,21 @@ if(location.hostname==='gemini.google.com'){
     // The user turn may render the place name in bold and omit the Markdown delimiters.
     const matchesDiscovery=query=>!!chatJob.discoveryPrompt&&matchesJobQuery(query,chatJob.discoveryPrompt);
     if(chatJob.discoveryPrompt){
-     const discoveryFill=fillEditor(editor,chatJob.discoveryPrompt);
-     if(normalizedText(readText(editor))!==discoveryKey)
+     const discoveryFill=await fillEditorVerified(editor,chatJob.discoveryPrompt);
+     editor=discoveryFill.editor;
+     if(discoveryFill.replaced){
+      wpiDiag('gemini-editor-replaced',{phase:'discovery',...sendSnapshot(editor,chatJob.discoveryPrompt,0)},chatJob.token);
+      restartAfterUnsentPrompt('discovery','editor-replaced');
+      return;
+     }
+     if(!discoveryFill.ok){
+      editorDifference(editor,chatJob.discoveryPrompt,'discovery',discoveryFill);
       throw Error('WPI kunde inte fylla i Geminis faktasökning.');
+     }
      const discoverySendDeadline=Date.now()+12000;
      let discoverySend;
      while(jobIsActive()&&Date.now()<discoverySendDeadline){
-      if(deepQueryAll(turnSelector).length||normalizedText(readText(editor))!==discoveryKey)
+      if(deepQueryAll(turnSelector).length||!editorHolds(editor,chatJob.discoveryPrompt))
        throw Error('Gemini-chatten ändrades före faktasökningen skickades.');
       discoverySend=sendButtonFor(editor);
       if(discoverySend)break;
@@ -1266,12 +1544,21 @@ if(location.hostname==='gemini.google.com'){
     const firstPrompt=chatJob.discoveryPrompt||prompt;
     // Samma bekräftade chatt: första frågan är jobbets egen och sökvägen har inte bytts.
     const firstQueryIsOwn=queries=>!queries[0]||!queryHasReadableText(queries[0])||matchesJobQuery(queries[0],firstPrompt);
-    const reviewFill=fillEditor(editor,prompt);
+    const reviewFill=await fillEditorVerified(editor,prompt);
+    editor=reviewFill.editor;
+    if(reviewFill.replaced){
+     const phase=chatJob.discoveryPrompt?'review':'single';
+     wpiDiag('gemini-editor-replaced',{phase,...sendSnapshot(editor,prompt,chatJob.discoveryPrompt?1:0)},chatJob.token);
+     restartAfterUnsentPrompt(phase,'editor-replaced');
+     return;
+    }
     if(document.activeElement!==editor&&editor.getRootNode()?.activeElement!==editor)
      throw Error('WPI kunde inte fokusera Geminis skrivfält.');
     const promptKey=normalizedText(prompt);
-    if(normalizedText(readText(editor))!==promptKey)
+    if(!reviewFill.ok){
+     editorDifference(editor,prompt,chatJob.discoveryPrompt?'review':'single',reviewFill);
      throw Error('WPI kunde inte fylla i hela frågan i Geminis skrivfält.');
+    }
 
     const sendDeadline=Date.now()+30000;
     let send;
@@ -1279,7 +1566,7 @@ if(location.hostname==='gemini.google.com'){
      const expectedQueries=chatJob.discoveryPrompt?1:0;
      const queries=deepQueryAll('user-query');
      if(queries.length!==expectedQueries||(chatJob.discoveryPrompt&&!firstQueryIsOwn(queries))||
-        (chatPath&&location.pathname!==chatPath)||normalizedText(readText(editor))!==promptKey)
+        (chatPath&&location.pathname!==chatPath)||!editorHolds(editor,prompt))
       throw Error('Gemini-chatten ändrades före sändning. Starta en ny granskning.');
      // Vänta medan Gemini säkert skriver. Den svaga indikatorn kan ligga kvar i dolda flikar.
      if(responseGenerating()){await pause();continue;}
@@ -1326,7 +1613,7 @@ if(location.hostname==='gemini.google.com'){
     let answerDeadline=Date.now()+240000;
     let expectedQueries=chatJob.discoveryPrompt?2:1;
     let answer='',lastReading='',lastChanged=Date.now(),responseSeen=false,correctionSent=false,answerPath='';
-    let lastNoticeCheck=0;
+    let lastNoticeCheck=0,lastFallbackCheck=0,fallbackRaw='',fallbackChangedAt=0,structureLogged=false;
     while(jobIsActive()&&Date.now()<answerDeadline){
      if(!responseSeen&&Date.now()-lastNoticeCheck>=2000&&Date.now()-(reviewSentAt||lastChanged)>=6000){
       lastNoticeCheck=Date.now();
@@ -1337,7 +1624,28 @@ if(location.hostname==='gemini.google.com'){
      const queries=turns.filter(turn=>turn.matches('user-query'));
      if(queries.length>expectedQueries)throw Error('Gemini-chatten fick en extra fråga under granskningen.');
      const response=turns.at(-1);
-     if(queries.length===expectedQueries&&response?.matches('model-response')){
+     const legacyResponse=queries.length===expectedQueries&&response?.matches('model-response');
+     if(!legacyResponse&&!responseSeen&&!correctionSent&&Date.now()-lastFallbackCheck>=1000&&
+        Date.now()-(reviewAcceptedAt||Date.now())>=3000){
+      lastFallbackCheck=Date.now();
+      if(!structureLogged&&Date.now()-reviewAcceptedAt>=15000&&!turns.length){
+       structureLogged=true;
+       wpiDiag('gemini-chat-structure',{phase:'waiting',...chatStructure()},chatJob.token);
+      }
+      const found=fallbackAnswer();
+      if(!found)showJsonAsCode();
+      if(found){
+       if(found.raw!==fallbackRaw){fallbackRaw=found.raw;fallbackChangedAt=Date.now();}
+       const stable=Date.now()-fallbackChangedAt;
+       if(stable>=2000&&(!responseInProgress()||stable>=(document.hidden?3000:8000))){
+        answer=found.answer;rawFinalAnswer=found.raw;answerPath||=location.pathname;
+        wpiDiag('gemini-answer-fallback',{kind:found.kind,node:found.kind==='page'?'':nodePath(found.node),
+         stableMs:stable,...chatStructure()},chatJob.token);
+        break;
+       }
+      }
+     }
+     if(legacyResponse){
       if(!responseSeen){responseSeen=true;answerPath||=location.pathname;wpiDiag('gemini-chat-response-seen',{},chatJob.token);}
       const code=[...response.querySelectorAll('pre,code')];
       const candidates=[...new Set([...code.map(node=>node.textContent.trim()),...code.map(readText),responseText(response),readText(response)])].filter(Boolean);
@@ -1387,16 +1695,23 @@ if(location.hostname==='gemini.google.com'){
         await pause();
        }
        if(!correctionEditor)throw Error('Gemini-svaret var ogiltigt och WPI hittade inget skrivfält för automatisk rättning.');
-       fillEditor(correctionEditor,correctionPrompt);
-       const correctionKey=normalizedText(correctionPrompt);
-       if(normalizedText(readText(correctionEditor))!==correctionKey)
+       const correctionFill=await fillEditorVerified(correctionEditor,correctionPrompt);
+       correctionEditor=correctionFill.editor;
+       if(correctionFill.replaced){
+        wpiDiag('gemini-editor-replaced',{phase:'correction',...sendSnapshot(correctionEditor,correctionPrompt,expectedQueries)},chatJob.token);
+        restartAfterUnsentPrompt('correction','editor-replaced');
+        return;
+       }
+       if(!correctionFill.ok){
+        editorDifference(correctionEditor,correctionPrompt,'correction',correctionFill);
         throw Error('WPI kunde inte fylla i den automatiska rättningsfrågan.');
+       }
        const correctionSendDeadline=Date.now()+12000;
        let correctionSend;
        while(jobIsActive()&&Date.now()<correctionSendDeadline){
         const queries=deepQueryAll('user-query');
         if(queries.length!==expectedQueries||!firstQueryIsOwn(queries)||
-           (answerPath&&location.pathname!==answerPath)||normalizedText(readText(correctionEditor))!==correctionKey)
+           (answerPath&&location.pathname!==answerPath)||!editorHolds(correctionEditor,correctionPrompt))
          throw Error('Gemini-chatten ändrades före den automatiska rättningen.');
         correctionSend=sendButtonFor(correctionEditor);
         if(correctionSend)break;
@@ -1431,6 +1746,7 @@ if(location.hostname==='gemini.google.com'){
      await pause();
     }
     if(!jobIsActive())return;
+    if(!answer&&!rawFinalAnswer)wpiDiag('gemini-chat-structure',{phase:'timeout',...chatStructure()},chatJob.token);
     const debugData={
      token:chatJob.token,placeId:String(chatJob.placeId),capturedAt:Date.now(),
      discoveryAnswer:typeof discoveryReading==='string'?discoveryReading:'',
@@ -2863,7 +3179,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.19', host=unsafeWindow;
+const VERSION='0.18.25', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).

@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.19 · uppdaterad 2026-12-13 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.25 · uppdaterad 2026-12-17 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.19 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.25 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -71,7 +71,7 @@ En granskning med både ChatGPT och Gemini tar ungefär 30–40 sekunder för en
 
 Några saker att tänka på:
 
-- **Låt AI-flikarna vara.** Klicka inte i dem och stäng dem inte medan en granskning pågår. WPI arbetar i dem åt dig. Stänger du ändå en ChatGPT-flik mitt i en granskning stoppar WPI den med ett rött besked.
+- **Låt AI-flikarna vara.** Klicka inte i dem och stäng dem inte medan en granskning pågår. WPI arbetar i dem åt dig. Stänger du ändå en ChatGPT-flik mitt i en granskning stoppar WPI den med ett rött besked. Visar Gemini svaret som ett träd, med knapparna Tree och Kod, klickar WPI själv på Kod för att kunna läsa svaret.
 - **Tillfällig chatt är alltid på.** WPI skickar aldrig en fråga om tillfällig chatt inte går att bekräfta. Då stoppar granskningen i stället.
 - **Google-länken hjälper.** Har platsen en service provider med länk till Google skickar WPI med den. Den innehåller ofta adressen även när adressen saknas i WME.
 - **Officiell butikssida.** Klistra in platsens egen webbsida under **Granska med AI → Officiell butikssida** om Gemini har svårt att hitta rätt källa. WPI hämtar då sidan och skickar med den till Gemini. Adressen kan skrivas med eller utan https://.
@@ -207,6 +207,8 @@ Meddelanden som kräver att du gör något visas i rött i panelen och i kartöv
 | Gemini tar inte emot WPI:s klick just nu. | Vänta någon minut och starta om Gemini-granskningen. Kvarstår felet: ladda om Gemini-sidan eller logga in på nytt. |
 | Geminis tillfälliga chatt kunde inte bekräftas. Ingen fråga skickades. | Starta om granskningen. Ingen fråga skickades till Gemini. |
 | Gemini visar en annan fråga än den WPI skickade. Svaret används inte. | Starta om granskningen. |
+| WPI kunde inte fylla i hela frågan i Geminis skrivfält. | Starta om Gemini-granskningen. Kvarstår felet: skicka AI-loggen. |
+| WPI såg inget läsbart slutsvar i Gemini-chatten. | Starta om granskningen. Kvarstår felet: titta i Gemini-fliken om svaret syns och skicka AI-loggen. |
 | GPT stoppades efter 10 minuter utan komplett svar | Titta i ChatGPT-fliken efter felmeddelanden eller gränser, och starta om. |
 | Kunde inte bekräfta att frågan skickades. | Titta i ChatGPT-fliken innan du försöker igen, så att frågan inte skickas två gånger. |
 | Alla GPT-platser är upptagna / Alla Gemini-granskningar pågår | Vänta tills någon granskning är klar och klicka Start igen. |
