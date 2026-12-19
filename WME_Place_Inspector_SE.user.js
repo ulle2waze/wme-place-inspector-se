@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.25
+// @version      0.18.29
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -33,7 +33,7 @@
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.25';
+const WPI_DIAG_VERSION='0.18.29';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -3179,7 +3179,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.25', host=unsafeWindow;
+const VERSION='0.18.29', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).
@@ -3480,7 +3480,8 @@ Använd chargingStation som WME-data och följ dessa regler:
 - Återanvänd laddarfakta som redan hittats för namn/beskrivning/webbplats; Chargers får inte sättas KAN INTE VERIFIERAS om samma officiella källa redan anger antal/kontakt/effekt.
 - Importerade/låsta chargers ska ändå granskas men aldrig föreslås ändras: ÖVERENSSTÄMMER om verifierade, annars KAN INTE VERIFIERAS${compact?".":" med wmeValue."}
 - För laddstationer: gör vid behov riktad sökning efter Network, Kostnad, Betalsätt och Chargers; undvik separata sökningar när samma officiella sida redan besvarar flera fält.
-`:``;
+${arr(chargingStationData?.notRead).length?`- chargingStation.notRead anger fält vars WME-värde WPI inte kunde läsa. Jämför inte med WME för dem. Ange ett källbelagt värde som SAKNAS I WME, annars KAN INTE VERIFIERAS. WPI jämför själv förslaget med WME.
+`:''}`:``;
 
  const schema=compact?`SVARSFORMAT
 Skriv giltig JSON på en enda rad i ett json-kodblock. Använd detta schema:
@@ -4787,9 +4788,13 @@ function providerTextsFromData(v){
 
 
 
+ // 0.18.27: kategorins id avgör. WME visar kategorin som Laddningsstation, och före 0.18.27
+ // letade WPI bara efter namnet Laddstation, så laddfälten visades aldrig.
+ const venueIsChargingStation=v=>arr(v?.categories).some(id=>String(id).toUpperCase()==='CHARGING_STATION');
  function isChargingStation(r){
+  if(venueIsChargingStation(r?.place))return true;
   const cats=(r?.audit?.categories||[]).map(x=>norm(x));
-  return cats.some(x=>x.includes('laddstation')||x.includes('chargingstation')||x.includes('evcharging'));
+  return cats.some(x=>/ladd(nings)?station|chargingstation|evcharging/.test(x));
  }
 
  function deepVisibleElements(selector='*'){
@@ -5019,6 +5024,17 @@ function providerTextsFromData(v){
  }
 
 
+ // Finns fältets kontroll i WME-panelen? Då är ett tomt värde verkligen tomt.
+ function chargingFieldPresent(key){
+  try{
+   const roots=typeof allShadowRoots==='function'?allShadowRoots():[document];
+   const selector={locationInVenue:'.charging-station-location-in-venue-control wz-textarea',
+    network:'.charging-station-network-control-autocomplete wz-autocomplete',cost:'wz-select[label="Kostnad"]',
+    paymentMethods:'.wz-multiselect-card',accessType:'input[type="radio"][name="accessType"]'}[key];
+   return !!selector&&roots.some(root=>root.querySelector(selector));
+  }catch(_){return false;}
+ }
+
  // Charger-kort läses från verifierad WME-struktur:
  // wz-card.ev-charger-item
  //   .ev-charger-item-title => "1 chargers with 22 kW"
@@ -5125,6 +5141,174 @@ function providerTextsFromData(v){
   return out;
  }
 
+ // 0.18.26: WME:s SDK har läsfunktioner för laddstationer: Network, Kostnad, Betalsätt och
+ // Access type. De fungerar för alla inlästa platser, även när platsen inte är vald. Location in
+ // venue och laddarna finns inte i SDK och läses fortfarande från WME-panelen.
+ const CHARGING_UI_KEY='wpi-charging-ui-v1';
+ const CHARGING_SDK_FIELDS=['network','cost','paymentMethods','accessType'];
+ const CHARGING_FIELD_NAMES={network:'Network',cost:'Kostnad',paymentMethods:'Betalsätt',
+  locationInVenue:'Location in venue',accessType:'Access type',chargers:'Chargers'};
+ // Samma etiketter som WPI läser från panelen. Okända betalsätt lärs in från panelen.
+ const CHARGING_COST_LABELS={COST_TYPE_UNSPECIFIED:'Unspecified',FREE:'Gratis',FEE:'Paid'};
+ const CHARGING_ACCESS_LABELS={PUBLIC:'Allmän',PRIVATE:'Privat',RESTRICTED:'Begränsad'};
+ const CHARGING_PAYMENT_LABELS={APP:'App',MEMBERSHIP_CARD:'Membership card',ONLINE_PAYMENT:'Online payment',OTHER:'Övrigt',
+  CREDIT:'Credit',DEBIT:'Debit',PLUG_IN_AUTO_CHARGE:'Plug-in auto charge'};
+ const CHARGING_KNOWN_PAYMENTS=['Online payment','App','Membership card','Övrigt'];
+ const chargingUiStore=()=>{
+  const value=GM_getValue(CHARGING_UI_KEY,null);
+  return value&&typeof value==='object'?value:{};
+ };
+ const learnChargingUi=change=>{
+  const before=chargingUiStore(),next={...before,...change,
+   paymentLabels:{...(before.paymentLabels||{}),...(change.paymentLabels||{})}};
+  if(JSON.stringify(next)!==JSON.stringify(before))GM_setValue(CHARGING_UI_KEY,next);
+ };
+ const chargingSdkApi=()=>{try{return sdk?.DataModel?.Venues?.ChargingStation||null;}catch(_){return null;}};
+ let chargingSdkLogged=false;
+ function chargingSdkData(venueId){
+  const api=chargingSdkApi(),id=String(venueId||'');
+  if(!api||!id)return null;
+  const read=name=>{
+   try{return typeof api[name]==='function'?api[name]({venueId:id}):undefined;}catch(_){return undefined;}
+  };
+  const network=read('getNetwork'),cost=read('getCostType'),payments=read('getPaymentMethods'),access=read('getChargersAccessType');
+  // null från SDK: platsen är ingen laddstation, eller den är inte inläst.
+  if([network,cost,payments,access].every(value=>value===undefined||value===null))return null;
+  const labels=chargingUiStore().paymentLabels||{};
+  const paymentCodes=arr(payments).map(String).filter(code=>code&&code!=='PAYMENT_METHOD_UNKNOWN');
+  const data={
+   network:String(network??'').trim(),
+   cost:cost?String(CHARGING_COST_LABELS[cost]||''):'',
+   paymentMethods:[...new Set(paymentCodes.map(code=>labels[code]||CHARGING_PAYMENT_LABELS[code]||'').filter(Boolean))].join(', '),
+   accessType:access&&access!=='CHARGERS_ACCESS_TYPE_UNKNOWN'?String(CHARGING_ACCESS_LABELS[access]||''):''
+  };
+  if(!chargingSdkLogged){
+   chargingSdkLogged=true;
+   wpiDiag('charging-sdk',{fields:CHARGING_SDK_FIELDS.filter(key=>has(data[key])),cost:String(cost||''),
+    access:String(access||''),payments:paymentCodes.length,unknownPayments:paymentCodes.filter(code=>!labels[code]&&!CHARGING_PAYMENT_LABELS[code]).length});
+  }
+  Object.defineProperty(data,'paymentCodes',{value:paymentCodes,enumerable:false});
+  return data;
+ }
+ // 0.18.28: Location in venue och laddarna finns inte i SDK. WME:s äldre datamodell (W.model)
+ // har dem i kategoriattributen, om den finns. Bara läsning. Nycklarnas namn loggas en gång,
+ // aldrig värdena, så att formen kan kontrolleras i riktiga WME.
+ let chargingModelLogged=false;
+ function chargingModelData(venueId){
+  const id=String(venueId||'');
+  let attrs=null;
+  try{
+   const venues=host?.W?.model?.venues;
+   const venue=venues?.getObjectById?.(id)||venues?.getObjectById?.(Number(id))||venues?.objects?.[id]||null;
+   const all=venue?.attributes||null;
+   attrs=all?.categoryAttributes?.CHARGING_STATION||all?.categoryAttributes?.chargingStation||null;
+  }catch(_){attrs=null;}
+  if(!attrs||typeof attrs!=='object')return null;
+  const keys=Object.keys(attrs);
+  const locationKey=keys.find(key=>/location.?in.?venue/i.test(key));
+  const chargerKey=keys.find(key=>Array.isArray(attrs[key])&&/charg|port|connector/i.test(key)&&!/payment|access|cost/i.test(key));
+  const number=value=>{const n=Number(String(value??'').replace(',','.'));return Number.isFinite(n)?n:null;};
+  const entryKeys=new Set();
+  const rows=chargerKey?attrs[chargerKey].map(entry=>{
+   if(!entry||typeof entry!=='object')return {count:1,kw:'',plug:cleanUiValue(String(entry??''))};
+   Object.keys(entry).forEach(key=>entryKeys.add(key));
+   const pick=re=>Object.keys(entry).find(key=>re.test(key));
+   const countKey=pick(/^(count|number|amount|quantity)|count$/i),kwKey=pick(/kw|power|speed/i),plugKey=pick(/connector|plug|socket/i);
+   let kw=kwKey?number(entry[kwKey]):null;
+   if(kw!==null&&kw>=1000)kw=kw/1000;
+   const plugValue=plugKey?entry[plugKey]:'';
+   return {count:(countKey?number(entry[countKey]):null)||(Array.isArray(entry.ports)?entry.ports.length:1),
+    kw:kw===null?'':String(kw),plug:cleanUiValue(Array.isArray(plugValue)?plugValue.join('/'):String(plugValue??''))};
+  }):null;
+  if(!chargingModelLogged){
+   chargingModelLogged=true;
+   wpiDiag('charging-model',{keys,locationKey:locationKey||'',chargerKey:chargerKey||'',entryKeys:[...entryKeys].slice(0,20)});
+  }
+  return {locationInVenue:locationKey?cleanUiValue(String(attrs[locationKey]??'')):undefined,chargers:rows};
+ }
+ // 0.18.29: vem skapade laddstationen? Laddstationer som Waze feed har skapat får laddarnas data
+ // och beläggning från flödet. Skaparen läses från platsens modificationData i SDK. Är det ett
+ // användar-id slås namnet upp i WME:s äldre datamodell. Feed känns igen på ordet "feed" i namnet.
+ const WAZE_FEED_RE=/feed/i;
+ let chargingOriginLogged=false;
+ function chargingOrigin(venueId){
+  const id=String(venueId||'');
+  let meta=null,legacy=null;
+  try{meta=sdk.DataModel.Venues.getById({venueId:id})?.modificationData||null;}catch(_){meta=null;}
+  try{legacy=host?.W?.model?.venues?.getObjectById?.(id)?.attributes||null;}catch(_){legacy=null;}
+  const userName=raw=>{
+   if(raw===null||raw===undefined||raw==='')return '';
+   if(typeof raw==='object')return String(raw.userName||raw.name||'');
+   const value=String(raw);
+   if(!/^-?\d+$/.test(value))return value;
+   try{
+    const user=host?.W?.model?.users?.getObjectById?.(Number(value));
+    return String(user?.attributes?.userName||user?.userName||'');
+   }catch(_){return '';}
+  };
+  const createdRaw=meta?.createdBy??legacy?.createdBy??null,updatedRaw=meta?.updatedBy??legacy?.updatedBy??null;
+  const createdBy=userName(createdRaw),updatedBy=userName(updatedRaw);
+  const imported=!!chargingDataCache.get(id)?.chargersImported||!!chargerCache.get(id)?.imported;
+  const kind=createdBy?(WAZE_FEED_RE.test(createdBy)?'feed':'editor'):imported?'feed':'unknown';
+  const day=ms=>Number(ms)>0?new Date(Number(ms)).toISOString().slice(0,10):'';
+  const origin={kind,createdBy,createdId:!createdBy&&createdRaw!==null?String(createdRaw):'',updatedBy,
+   createdOn:day(meta?.createdOn??legacy?.createdOn),updatedOn:day(meta?.updatedOn??legacy?.updatedOn),imported};
+  if(!chargingOriginLogged){
+   chargingOriginLogged=true;
+   wpiDiag('charging-origin',{kind,createdBy:createdRaw===null?'none':/^-?\d+$/.test(String(createdRaw))?'id':'name',
+    resolved:!!createdBy,imported});
+  }
+  return origin;
+ }
+ const chargingOriginLabel=origin=>({feed:'Waze feed',editor:'Redigerare',unknown:'Okänd'}[origin?.kind]||'Okänd');
+ const chargingOriginTitle=origin=>[
+  `Skapad av ${origin.createdBy||(origin.createdId?'användar-id '+origin.createdId:'okänd')}${origin.createdOn?' '+origin.createdOn:''}`,
+  origin.kind==='feed'?'Waze feed: laddarnas data och beläggning kommer från flödet.':
+   origin.kind==='editor'?'Skapad av en redigerare: får ingen data om laddare eller beläggning från Waze feed.':'Skaparen kunde inte läsas.',
+  origin.imported?'WME: laddarnas data är importerad från en extern källa.':'',
+  origin.updatedBy?`Senast ändrad av ${origin.updatedBy}${origin.updatedOn?' '+origin.updatedOn:''}`:''
+ ].filter(Boolean).join('\n');
+ const chargingOriginColor=kind=>({feed:['#5b3fb5','#efeafd'],editor:['#3f4b53','#eceff1'],unknown:['#7a858c','#f4f5f6']}[kind]||['#7a858c','#f4f5f6']);
+ const chargingOriginPill=(origin,short=false)=>{
+  const [fg,bg]=chargingOriginColor(origin.kind);
+  const label=short?({feed:'Feed',editor:'Redig.',unknown:'?'}[origin.kind]||'?'):chargingOriginLabel(origin);
+  return `<span data-wpi-origin="${esc(origin.kind)}" title="${esc(chargingOriginTitle(origin))}" style="display:inline-block;padding:0 5px;border-radius:8px;font-size:10px;font-weight:700;line-height:15px;color:${fg};background:${bg};white-space:nowrap">${esc(label)}</span>`;
+ };
+
+ const chargerRowsText=rows=>arr(rows).map(r=>`${r.count} × ${r.plug?`${r.plug} · `:''}${r.kw?`${r.kw} kW`:''}`.replace(/ · $/,'')).join('\n');
+
+ const chargingReadLogged=new Set();
+ const logChargingRead=(placeId,background,sources,notRead)=>{
+  const key=placeId+'|'+background;
+  if(!placeId||chargingReadLogged.has(key))return;
+  chargingReadLogged.add(key);
+  wpiDiag('charging-read',{background,sources,notRead});
+ };
+ // Laddstationens uppgifter för en plats som inte är vald (bakgrund och Granska alla).
+ function chargingDataForVenue(venueId){
+  const id=String(venueId||''),prev=chargingDataCache.get(id)||{},ui=chargingUiStore();
+  const sdkData=chargingSdkData(id),sources={},data={},notRead=[];
+  for(const key of CHARGING_SDK_FIELDS){
+   if(sdkData){data[key]=sdkData[key];sources[key]='sdk';}
+   else if(prev.read?.[key]){data[key]=prev[key]||'';sources[key]='cache';}
+   else{data[key]='';sources[key]='none';notRead.push(CHARGING_FIELD_NAMES[key]);}
+  }
+  const modelData=chargingModelData(id);
+  if(prev.read?.locationInVenue){data.locationInVenue=prev.locationInVenue||'';sources.locationInVenue='cache';}
+  else if(modelData?.locationInVenue!==undefined){data.locationInVenue=modelData.locationInVenue;sources.locationInVenue='model';}
+  else{data.locationInVenue='';sources.locationInVenue='none';notRead.push(CHARGING_FIELD_NAMES.locationInVenue);}
+  data.chargers=arr(prev.chargers);
+  sources.chargers=data.chargers.length?'cache':'none';
+  if(!data.chargers.length)notRead.push(CHARGING_FIELD_NAMES.chargers);
+  data.chargersImported=!!prev.chargersImported;
+  data.allowedNetworks=[...new Set([...arr(prev.allowedNetworks),...(has(data.network)?[data.network]:[])].filter(Boolean))];
+  data.allowedCosts=arr(ui.costs).length?arr(ui.costs):Object.values(CHARGING_COST_LABELS);
+  data.allowedPaymentMethods=[...new Set([...arr(ui.paymentMethods),...CHARGING_KNOWN_PAYMENTS])];
+  if(notRead.length)data.notRead=notRead;
+  logChargingRead(id,true,sources,notRead);
+  return data;
+ }
+
  function currentChargingDataFresh(){
   const placeId=String(current?.place?.id||'');
   const prev=placeId?(chargingDataCache.get(placeId)||{}):{};
@@ -5136,19 +5320,32 @@ function providerTextsFromData(v){
    locationInVenue: chargingFieldValue('locationInVenue'),
    accessType: chargingFieldValue('accessType')
   };
+  const sdkData=chargingSdkData(placeId);
+  const modelData=chargingModelData(placeId);
 
-  // Behåll tidigare lästa värden när respektive WME-flik inte längre är synlig.
-  const merged={
-   network: has(live.network)?live.network:(prev.network||''),
-   cost: has(live.cost)?live.cost:(prev.cost||''),
-   paymentMethods: has(live.paymentMethods)?live.paymentMethods:(prev.paymentMethods||''),
-   locationInVenue: has(live.locationInVenue)?live.locationInVenue:(prev.locationInVenue||''),
-   accessType: has(live.accessType)?live.accessType:(prev.accessType||'')
-  };
+  // Panelen först (samma etiketter som när WPI för in värden), sedan SDK, sist tidigare lästa
+  // värden när respektive WME-flik inte längre är synlig. Med SDK gäller även ett tomt värde.
+  const merged={},sources={},read={...(prev.read||{})};
+  for(const key of ['network','cost','paymentMethods','locationInVenue','accessType']){
+   if(has(live[key])){merged[key]=live[key];sources[key]='panel';read[key]=true;}
+   else if(sdkData&&CHARGING_SDK_FIELDS.includes(key)){merged[key]=sdkData[key];sources[key]='sdk';read[key]=true;}
+   else if(key==='locationInVenue'&&chargingFieldPresent('locationInVenue')){merged[key]='';sources[key]='panel';read[key]=true;}
+   else if(key==='locationInVenue'&&modelData?.locationInVenue!==undefined){merged[key]=modelData.locationInVenue;sources[key]='model';read[key]=true;}
+   else{merged[key]=prev[key]||'';sources[key]=read[key]?'cache':'none';}
+  }
 
   const chargers=currentChargerRows();
   merged.chargers=chargers.length?chargers:(prev.chargers||[]);
   merged.chargersImported=chargersAreImported() || !!prev.chargersImported;
+  sources.chargers=chargers.length?'panel':'none';
+  const notRead=Object.keys(CHARGING_FIELD_NAMES).filter(key=>key==='chargers'?!merged.chargers.length:!read[key])
+   .map(key=>CHARGING_FIELD_NAMES[key]);
+  if(notRead.length)merged.notRead=notRead;
+
+  // Lär in betalsättens etiketter när panelen och SDK visar ett enda betalsätt var.
+  const chips=String(live.paymentMethods||'').split(',').map(value=>value.trim()).filter(Boolean);
+  if(sdkData?.paymentCodes?.length===1&&chips.length===1&&!CHARGING_PAYMENT_LABELS[sdkData.paymentCodes[0]])
+   learnChargingUi({paymentLabels:{[sdkData.paymentCodes[0]]:chips[0]}});
 
   const liveNetworks=chargingAllowedValues(['Network','Nät','Nätverk','Operatör']);
   merged.allowedNetworks=[...new Set([
@@ -5191,12 +5388,21 @@ function providerTextsFromData(v){
    chargingDataCache.set(placeId,{
     ...prev,
     ...merged,
+    read,
     chargers: merged.chargers,
     allowedNetworks: merged.allowedNetworks,
     allowedCosts: merged.allowedCosts,
     allowedPaymentMethods: merged.allowedPaymentMethods
    });
+   if(!merged.notRead)delete chargingDataCache.get(placeId).notRead;
+   logChargingRead(placeId,false,sources,notRead);
   }
+  // Panelens listor används när en laddstation granskas i bakgrunden.
+  const learned={};
+  if(arr(merged.allowedCosts).length&&chargingFieldPresent('cost'))learned.costs=merged.allowedCosts;
+  const extraPayments=arr(merged.allowedPaymentMethods).filter(value=>!CHARGING_KNOWN_PAYMENTS.includes(value));
+  if(extraPayments.length)learned.paymentMethods=[...new Set([...arr(chargingUiStore().paymentMethods),...extraPayments])];
+  if(Object.keys(learned).length)learnChargingUi(learned);
 
   return merged;
  }
@@ -6026,8 +6232,13 @@ function currentFieldValue(r,key){
     ${aiCols.map(c=>`${beforeAiColumn(c,comparisonMarker(key))}<div class="wpi-ai-column ${c.closed?'wpi-ai-closed-cell':''}" ${c.closed?'title="AI anger permanent stängd – kontrollera verksamhetsstatus före inläggning"':''} style="border-left:1px solid #c8d0d4;line-height:1.18${skipped.has(key)&&selectable.has(key)?';opacity:.45':''}">${cellFor(c.view,key,c.key)}</div>`).join('')}
    </div>`).join('');
 
+  const origin=isChargingStation(r)&&r.place?.id?chargingOrigin(r.place.id):null;
+  const originLine=origin?`<div data-wpi-charging-origin style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:4px 5px;border-bottom:1px solid #c8d0d4;font-size:11px;line-height:1.3">
+    <b>Skapad av</b> <span style="overflow-wrap:anywhere">${esc(origin.createdBy||(origin.createdId?'användar-id '+origin.createdId:'okänd'))}${origin.createdOn?` · ${esc(origin.createdOn)}`:''}</span>
+    ${chargingOriginPill(origin)}</div>`:'';
+
   return `<div style="border-top:1px solid #c8d0d4;margin-top:7px;padding-top:2px">
-    ${header}${rows}
+    ${originLine}${header}${rows}
     <div style="display:grid;grid-template-columns:${cols};gap:0;padding-top:5px">
      <div></div>
      <div class="wpi-ai-column">${editing
@@ -8262,6 +8473,43 @@ async function writeProposalToWme(key,options={}){
   }
  }
 
+ // 0.18.27: laddstationernas egna fält, lästa via WME:s SDK. Kolumnerna visas när listan har
+ // minst en laddstation. Andra platser får tomma rutor där.
+ // 0.18.28: samma laddfält som i WPI-panelen. Läge (Location in venue) och Laddare läses ur WME:s
+ // äldre datamodell eller ur panelen när platsen har varit vald; annars grå ruta.
+ // Skapad (0.18.29) är en upplysning och räknas inte när Dölj kompletta avgör om raden är klar.
+ const MAP_CHARGING_COLUMNS=[['creator','Skapad'],['location','Läge'],['network','Nätverk'],['cost','Kostnad'],['payment','Betalsätt'],['access','Åtkomst'],['chargers','Laddare']];
+ function mapChargingStatus(v){
+  if(!venueIsChargingStation(v))return null;
+  const id=String(v.id),data=chargingSdkData(id),model=chargingModelData(id);
+  const cached=chargingDataCache.get(id)||{},cachedChargers=chargerCache.get(id)?.rows||[];
+  const na=title=>({state:'na',title});
+  const notReadable='WPI kan inte läsa fältet här. Välj platsen i WME och öppna fliken med fältet.';
+  const cell=(value,label,missing)=>has(value)?{state:'ok',title:label+': '+value}:{state:'bad',title:missing};
+  const creator={origin:chargingOrigin(id)};
+  const location=model?.locationInVenue!==undefined?cell(model.locationInVenue,'Location in venue','Location in venue saknas')
+   :cached.read?.locationInVenue?cell(cached.locationInVenue,'Location in venue','Location in venue saknas'):na(notReadable);
+  const chargerRows=model?.chargers||(cachedChargers.length?cachedChargers:null);
+  const chargers=chargerRows?(chargerRows.length?{state:'ok',title:'Laddare:\n'+chargerRowsText(chargerRows)}:{state:'bad',title:'Laddare saknas'})
+   :na(notReadable);
+  if(!data){
+   const sdkNa=na('WPI kan inte läsa laddfälten här. Välj platsen i WME.');
+   return {creator,location,network:sdkNa,cost:sdkNa,payment:sdkNa,access:sdkNa,chargers};
+  }
+  return {
+   creator,
+   location,
+   chargers,
+   network:cell(data.network,'Network','Nätverk saknas'),
+   cost:data.cost&&data.cost!==CHARGING_COST_LABELS.COST_TYPE_UNSPECIFIED?{state:'ok',title:'Kostnad: '+data.cost}:{state:'bad',title:'Kostnad saknas'},
+   payment:cell(data.paymentMethods,'Betalsätt','Betalsätt saknas'),
+   access:cell(data.accessType,'Access type','Åtkomst saknas')
+  };
+ }
+ // Är något WME-fält inte grönt? Laddfälten räknas för laddstationer.
+ const mapStatusIncomplete=status=>MAP_STATUS_COLUMNS.some(([key])=>status?.[key]?.state!=='ok')||
+  (!!status?.charging&&MAP_CHARGING_COLUMNS.some(([key])=>key!=='creator'&&status.charging[key]?.state!=='ok'));
+
  const MAP_STATUS_COLUMNS=[
   ['category','Kat.'],
   ['address','Adress'],
@@ -8286,7 +8534,8 @@ async function writeProposalToWme(key,options={}){
   const cfg={
    ok:['#239a55','Ifyllt och strukturellt rimligt'],
    warn:['#d49700','Finns men bör kontrolleras'],
-   bad:['#c9362b','Saknas eller uppenbart ogiltigt']
+   bad:['#c9362b','Saknas eller uppenbart ogiltigt'],
+   na:['#c4ccd1','Kan inte läsas']
   }[state]||['#d49700','Kontrollera'];
   return `<span title="${esc(title||cfg[1])}" style="display:inline-block;width:14px;height:14px;border-radius:3px;background:${cfg[0]};box-shadow:inset 0 0 0 1px #0002"></span>`;
  }
@@ -8312,9 +8561,12 @@ async function writeProposalToWme(key,options={}){
   const serviceCount=arr(v.services).length;
   const hrs=arr(v.openingHours);
 
+  // 0.18.28: orten räknas också, som raden Ort i WPI-panelen.
+  const city=firstName(a.cityName,a.city,a.address?.cityName,a.address?.city,a.locality,a.municipalityName,v.cityName,v.city,v.address?.cityName,v.address?.city);
+  const addressMissing=[!has(street)&&'gata',!has(house)&&'husnummer',!has(city)&&'ort'].filter(Boolean);
   let addressState='bad';
-  if(has(street)&&has(house))addressState='ok';
-  else if(has(street)||has(house))addressState='warn';
+  if(!addressMissing.length)addressState='ok';
+  else if(addressMissing.length<3)addressState='warn';
 
   let descState='bad';
   if(desc.length>=8)descState='ok';
@@ -8344,8 +8596,8 @@ async function writeProposalToWme(key,options={}){
    },
    address:{
     state:addressState,
-    title:addressState==='ok'?`${street} ${house}`:
-      addressState==='warn'?'Gata eller husnummer saknas':'Gata och husnummer saknas'
+    title:addressState==='ok'?`${street} ${house}, ${city}`:
+      `Saknas: ${addressMissing.join(', ')}`
    },
    description:{
     state:descState,
@@ -8377,7 +8629,8 @@ async function writeProposalToWme(key,options={}){
     state:hoursState,
     title:hoursState==='ok'?`${hrs.length} öppettidsintervall`:
       hoursState==='warn'?'Öppettider finns men bör kontrolleras':'Öppettider saknas'
-   }
+   },
+   ...(venueIsChargingStation(v)?{charging:mapChargingStatus(v)}:{})
   };
  }
 
@@ -9095,7 +9348,7 @@ async function writeProposalToWme(key,options={}){
    pendingReviews=pendingReviews.filter(job=>{
     const venue=visibleVenues.get(String(job.placeId));
     const s=venue?mapStatusForVenue(venue):liveMapRowStatus(job);
-    return MAP_STATUS_COLUMNS.some(([key])=>s?.[key]?.state!=='ok');
+    return mapStatusIncomplete(s);
    });
   }
 
@@ -9124,8 +9377,7 @@ async function writeProposalToWme(key,options={}){
   // en rad med enbart gröna fält ändå så länge ett AI-svar inte var markerat.
   if(hideComplete){
    venues=venues.filter(v=>{
-    const s=mapStatusForVenue(v);
-    return MAP_STATUS_COLUMNS.some(([key])=>s[key]?.state!=='ok');
+    return mapStatusIncomplete(mapStatusForVenue(v));
    });
   }
 
@@ -9148,8 +9400,11 @@ async function writeProposalToWme(key,options={}){
   if(pinned.length)counter.textContent+=` · ${pinned.length} AI-svar att följa upp`;
 
   // Första kolumnen (0.18.18): kryssrutan som tar med platsen i Granska alla.
-  const cols=`24px minmax(170px,1fr) 58px 42px 48px 48px 48px repeat(${MAP_STATUS_COLUMNS.length},52px)`;
-  const tableMinWidth=24+170+58+42+3*48+MAP_STATUS_COLUMNS.length*52;
+  const rowStatuses=rows.map(({venue:v,job})=>job&&!visibleVenues.has(String(v.id))?liveMapRowStatus(job):mapStatusForVenue(v));
+  const showCharging=rowStatuses.some(status=>!!status?.charging);
+  const chargingCols=showCharging?MAP_CHARGING_COLUMNS:[];
+  const cols=`24px minmax(170px,1fr) 58px 42px 48px 48px 48px repeat(${MAP_STATUS_COLUMNS.length},52px)${chargingCols.length?` repeat(${chargingCols.length},60px)`:''}`;
+  const tableMinWidth=24+170+58+42+3*48+MAP_STATUS_COLUMNS.length*52+chargingCols.length*60;
   const batchRowIds=rows.filter(({venue,job})=>!(job&&!visibleVenues.has(String(venue.id)))).map(({venue})=>String(venue.id));
 
   let html=`<div style="display:grid;min-width:${tableMinWidth}px;grid-template-columns:${cols};position:sticky;top:0;z-index:3;background:#fff;border-bottom:1px solid #97a4ac;font-weight:700">
@@ -9161,14 +9416,15 @@ async function writeProposalToWme(key,options={}){
     <div style="padding:5px 2px;text-align:center;border-left:1px solid #d4dade">Gemini</div>
     <div style="padding:5px 2px;text-align:center;border-left:1px solid #d4dade">Tid</div>
     ${MAP_STATUS_COLUMNS.map(([,label])=>`<div style="padding:5px 2px;text-align:center;border-left:1px solid #d4dade;font-size:11px">${esc(label)}</div>`).join('')}
+    ${chargingCols.map(([,label])=>`<div data-map-charging-head style="padding:5px 2px;text-align:center;border-left:1px solid #d4dade;font-size:11px;background:#eef4f8" title="Gäller laddstationer">${esc(label)}</div>`).join('')}
    </div>`;
 
   if(!rows.length){
    html+=`<div style="padding:14px">${allVenues.length?'Inga platser matchar filtren.':'Inga WME-platser hittades i den aktuella kartvyn.'}</div>`;
   }else{
-   for(const {venue:v,job} of rows){
+   for(const [rowIndex,{venue:v,job}] of rows.entries()){
     const outside=job&&!visibleVenues.has(String(v.id));
-    const s=outside?liveMapRowStatus(job):mapStatusForVenue(v);
+    const s=rowStatuses[rowIndex];
     const editDate=mapStatusEditDate(v);
     const excluded=!outside&&mapBatchExcluded.has(String(v.id));
     html+=`<div data-map-row="${esc(String(v.id))}" data-map-row-excluded="${excluded?'1':'0'}" style="display:grid;min-width:${tableMinWidth}px;grid-template-columns:${cols};align-items:center;border-bottom:1px solid #e2e6e8">
@@ -9181,6 +9437,7 @@ async function writeProposalToWme(key,options={}){
       <button type="button" data-map-gemini-status="${esc(String(v.id))}" style="justify-self:center;width:14px;height:14px;padding:0;border-radius:3px;border:1px solid #0002;box-sizing:border-box"></button>
       <span data-map-review-time="${esc(String(v.id))}" style="text-align:center;font-variant-numeric:tabular-nums" aria-label="Granskningstid"></span>
       ${MAP_STATUS_COLUMNS.map(([key])=>`<div style="padding:4px 2px;text-align:center;border-left:1px solid #edf0f2">${mapStatusDot(s[key].state,s[key].title)}</div>`).join('')}
+      ${chargingCols.map(([key])=>`<div data-map-charging="${esc(key)}" style="padding:4px 2px;text-align:center;border-left:1px solid #edf0f2;background:#f7fafc">${!s?.charging?.[key]?'':key==='creator'?chargingOriginPill(s.charging[key].origin,true):mapStatusDot(s.charging[key].state,s.charging[key].title)}</div>`).join('')}
      </div>`;
    }
   }
@@ -10050,7 +10307,7 @@ async function writeProposalToWme(key,options={}){
    if(!prepared)paint();
    // I bakgrunden (0.18.19) gäller panelens laddardata och Officiell butikssida den plats som
    // användaren har öppen, inte platsen som granskas.
-   const chargingData=isChargingStation(aiContext)&&!aiContext.background?currentChargingData():null;
+   const chargingData=!isChargingStation(aiContext)?null:aiContext.background?chargingDataForVenue(aiContext.place?.id):currentChargingData();
    const wmeValues=snapshotWmeValues(aiContext,chargingData);
    const basePrompt=pastedText?pastedTextPrompt(aiContext,pastedText):aiPrompt(aiContext,aiContext.background?'':sourceHintValue(),chargingData,true);
    const token=crypto.randomUUID?.()||(Date.now().toString(36)+'-'+Math.random().toString(36).slice(2));
@@ -10357,7 +10614,7 @@ async function writeProposalToWme(key,options={}){
    const hint=pastedText||aiContext.background?'':sourceHintValue(true);
    const sourceText=legacy||pastedText||aiContext.background?'':el('source-text').value.trim().slice(0,14000);
    if(sourceText&&!/^https:\/\//i.test(hint))throw Error('Ange HTTPS-adressen som den inklistrade källtexten kommer från.');
-   const chargingData=isChargingStation(aiContext)&&!aiContext.background?currentChargingData():null;
+   const chargingData=!isChargingStation(aiContext)?null:aiContext.background?chargingDataForVenue(aiContext.place?.id):currentChargingData();
    const wmeValues=snapshotWmeValues(aiContext,chargingData);
    const searchPlace={
     name:aiContext.place.name,

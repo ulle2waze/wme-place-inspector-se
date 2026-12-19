@@ -1,10 +1,10 @@
 # WPI – System- och processbeskrivning
 
-Version 0.18.25 · uppdaterad 2026-12-17 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.29 · uppdaterad 2026-12-19 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Syfte och omfattning
 
-Dokumentet beskriver hur WPI 0.18.25 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
+Dokumentet beskriver hur WPI 0.18.29 är uppbyggt, hur en granskning flödar från Start till import, vilka regler som styr flödet och varför. Det är skrivet för den som underhåller eller ändrar skriptet. Användare läser i stället [WPI – Användarmanual (beta)](Anvandarmanual.md).
 
 WPI är ett Tampermonkey-skript i en enda fil, cirka 10 900 rader och 520 kB. Samma fil körs på tre webbplatser och tar där tre olika roller: waze.com/editor (WME), chatgpt.com och gemini.google.com. Många regler nedan bygger på mätningar i diagnostikloggar från hundratals körningar under 0.17.10–0.18.4. Mätvärdena står i avsnittet om mätresultat.
 
@@ -49,6 +49,14 @@ Tre köer och ett lås ser till att en Gemini-flik aldrig klickar samtidigt som 
 **Granska alla (0.18.18).** Kartöversikten har en kryssruta per rad (urbockning gäller tills WME laddas om) och knappen Granska alla. En omgång tar de ikryssade raderna i listans ordning, högst 20, utom platser som redan har ett svar eller granskas. Omgången matar startkön en plats i taget när `mapReviewBlock` inte längre säger att alla platser är upptagna, så att samma gräns gäller som vid Start (5 per tjänst). Platser som inte längre är inlästa hoppas över. Användningsgräns, utloggning eller en Gemini som inte tar emot klick stoppar omgången (`stopMapBatchFor`). Logghändelser: `map-batch-started`, `map-batch-done`, `map-batch-stopped` (med suffix `-gpt` eller `-gemini` vid gräns), `map-batch-skipped` och `map-batch-unqueued`.
 
 **Filterraden (0.18.16–0.18.17).** Datumfiltret har tre lägen, alla, äldre än och senaste, med 1–365 dagar. Den tidigare kryssrutan Dölj redigerade (`hideRecent`) blir äldre än, och `hideRecent` sparas också för äldre versioner. Filterraden har egna stilregler med `!important`, eftersom WME:s CSS gjorde label fetstil med marginal och gav select större text.
+
+**Laddstationer (0.18.26–0.18.29).** En plats är en laddstation när kategorin är `CHARGING_STATION` (`venueIsChargingStation`). Före 0.18.27 letade WPI efter kategorinamnet Laddstation, men WME visar Laddningsstation, så laddfälten användes aldrig. Laddfälten läses så här:
+
+- **Network, Kostnad, Betalsätt, Access type:** panelen först, eftersom WPI använder samma etiketter när förslag förs in. Saknar panelen fältet används `sdk.DataModel.Venues.ChargingStation` (`chargingSdkData`). SDK:ns koder översätts till panelens etiketter. Betalsätt som saknar känd etikett lärs in från panelen när både panelen och SDK visar ett enda betalsätt, och sparas med panelens kostnadsval i `wpi-charging-ui-v1`.
+- **Location in venue och laddarna:** finns inte i SDK. De läses från panelen eller ur WME:s äldre datamodell, `W.model.venues` och kategoriattributet `CHARGING_STATION` (`chargingModelData`). Där letas fält vars namn liknar location in venue, laddare, kontakt och effekt.
+- **Bakgrund och Granska alla:** `chargingDataForVenue` bygger laddfälten utan panel. Fält som inte gick att läsa listas i `chargingStation.notRead`, och frågan får då en regel om att inte jämföra dem med WME. Samma lista används för den valda platsen, till exempel när fliken med laddarna inte har öppnats.
+- **Kartöversikten:** finns det laddstationer i listan får tabellen kolumnerna Skapad, Läge, Nätverk, Kostnad, Betalsätt, Åtkomst och Laddare (`MAP_CHARGING_COLUMNS`). En grå ruta betyder att fältet inte kan läsas. Skapad räknas inte när kompletta rader döljs. Adressrutan räknar också orten, för alla platser.
+- **Skaparen:** `chargingOrigin` läser `modificationData.createdBy` från SDK. Är det ett användar-id slås namnet upp i `W.model.users`. Skaparen räknas som Waze feed när namnet innehåller ordet feed, eller när WME visat att laddarnas data är importerad från en extern källa.
 
 **Gemini-kön (WME).** Högst 5 Gemini-jobb samtidigt. Bara en Gemini-flik i taget får vara öppen utan att dess fråga är mottagen. Nästa flik öppnas först när föregående fråga är mottagen (`reviewAcceptedAt`). En flik som hängt sig släpper kön efter 60 s. Ett jobb vars svar saknade källor ställs sist i kön, så att övriga platser inte väntar på omförsöket.
 
@@ -208,7 +216,7 @@ Sedan 0.18.1–0.18.3 även `gemini-no-sources`, `gemini-requeued`, `gemini-usag
 
 Från 0.18.4 även `map-start-read` (inläsningstid per plats), `map-select-deferred`, `map-select-resumed`, `wme-edit-opened`, `wme-edit-applied`, `pasted-text-start` och `pasted-text-fallback-gpt`.
 
-Från 0.18.6 även `profiles-loaded` (antal typer och kedjor, synkdatum) och `profiles-failed` (orsak och vilken kopia som används). Från 0.18.7 även `move-old-deleted` och `move-old-delete-failed`. Från 0.18.9 innehåller `gemini-temporary-unconfirmed` även `enRetention` och `training`. Från 0.18.11 även `duplicate-check-merged`. Från 0.18.13 innehåller `gemini-temporary-confirmed` även `signal` (button, heading eller welcome) och `labels`, och `gemini-temporary-unconfirmed` även `labels`. Från 0.18.14 även `wme-general-tab-missing` och `wme-general-tab-error`. Från 0.18.20–0.18.25 även `gemini-editor-text-differs`, `gemini-editor-replaced`, `gemini-chat-structure`, `gemini-answer-fallback` och `gemini-json-code-view`.
+Från 0.18.6 även `profiles-loaded` (antal typer och kedjor, synkdatum) och `profiles-failed` (orsak och vilken kopia som används). Från 0.18.7 även `move-old-deleted` och `move-old-delete-failed`. Från 0.18.9 innehåller `gemini-temporary-unconfirmed` även `enRetention` och `training`. Från 0.18.11 även `duplicate-check-merged`. Från 0.18.13 innehåller `gemini-temporary-confirmed` även `signal` (button, heading eller welcome) och `labels`, och `gemini-temporary-unconfirmed` även `labels`. Från 0.18.14 även `wme-general-tab-missing` och `wme-general-tab-error`. Från 0.18.20–0.18.25 även `gemini-editor-text-differs`, `gemini-editor-replaced`, `gemini-chat-structure`, `gemini-answer-fallback` och `gemini-json-code-view`. Från 0.18.26–0.18.29 även `charging-sdk`, `charging-read` (varifrån varje laddfält lästes), `charging-model` (datamodellens fältnamn, inga värden) och `charging-origin` (skaparens typ, inget namn).
 
 ## Test och kvalitetssäkring
 
@@ -242,6 +250,7 @@ Varje version provas först automatiskt mot föregående version och sedan på r
 | `v1816-check.js` | Datumfiltret alla, äldre än och senaste, dagarna 1–365, sparad inställning och övergång från Dölj redigerade |
 | `v1818-check.js` | Granska alla: kryssrutor, högst 5 samtidiga och nästa när en blir klar, högst 20 per omgång, Stoppa och Båda |
 | `v1819-check.js` | Bakgrundsstart: vald plats står kvar vid Start och Granska alla, rätt fråga per plats, ingen Officiell butikssida från den valda platsen |
+| `v1826-check.js`–`v1829-check.js` | Laddstationer: igenkänning på kategorins id, laddfält från panel, SDK och datamodell, bakgrundsfrågor med fält som inte lästs, kartöversiktens laddkolumner, orten i adressrutan och skaparen. Även utan laddstations-SDK |
 | `profile-check.js` | Profilmatchning, saknade Alltid-services, frågeregeln och valet mellan inbyggd kopia, sparad kopia och hämtad fil |
 | `wme-edit-smoke.js`, `wme-pasted-smoke.js` | WPI i WME-läge med en SDK-attrapp: redigering och inläggning, samt manuell import av fritext till kolumnen Manuell |
 
@@ -276,11 +285,14 @@ Varje ändring som lämnas ut får ett nytt versionsnummer, och ingen version l�
 
 ## Kända begränsningar och öppna punkter
 
-Två kända brister finns i 0.18.25, båda från Geminis nya chattsida. Dessutom återstår några beslut och städningar.
+Två kända brister finns i 0.18.29, båda från Geminis nya chattsida. Tre saker i laddstödet behöver bekräftas i riktiga WME. Dessutom återstår några beslut och städningar.
 
 **Kända brister**
 
 - [ ] Gemini-flödet *Två frågor* hittar inte svaren på Geminis nya chattsida. Standardflödet *En fråga* fungerar.
+- [ ] Laddstationer: Waze feeds kontonamn är okänt. Skaparen känns igen på ordet feed i namnet.
+- [ ] Laddstationer: fältnamnen för laddarna i WME:s äldre datamodell är gissade och ska kontrolleras mot `charging-model` i en logg.
+- [ ] Laddstationer: etiketterna för betalsätten kreditkort, bankkort och automatisk laddning är gissade tills panelen lärt in dem.
 - [ ] Ett svar som inte går att läsa på den nya sidan får ingen rättningsfråga. Granskningen stoppas efter 4 minuter med *WPI såg inget läsbart slutsvar i Gemini-chatten*. Svaren bör läsas med Geminis nya elementnamn när loggarna visat dem.
 
 **Beslut som behövs**
