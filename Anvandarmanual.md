@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.29 · uppdaterad 2026-12-19 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.38 · uppdaterad 2026-12-21 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.29 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.38 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -51,12 +51,20 @@ Panelen visas i WME när skriptet är installerat. Dra i rubriken för att flytt
 
 Under rubriken visar panelen den markerade platsen och, efter en granskning, jämförelsetabellen. Listan **Granskade platser** innehåller de platser du har granskat med GPT eller Gemini, eller importerat manuellt, sedan du laddade WME. Den visas när det finns en annan granskad plats än den som är markerad. Välj en plats i listan för att gå tillbaka till den och dess svar.
 
-**Laddstationer.** För en laddstation har tabellen också raderna Location in venue, Network, Kostnad, Betalsätt, Access type och Laddare. Överst står **Skapad av** med namn och datum, och en märkning: **Waze feed** (lila), **Redigerare** (grå) eller **Okänd**. Laddstationer som Waze feed har skapat får laddarnas data och beläggning från flödet. Håll musen över märkningen för mer information. Laddarna läser WPI när du har öppnat fliken med laddarna i WME.
+**Laddstationer.** För en laddstation har tabellen också raderna Location in venue (i WME heter fältet numera *Location in place*), Network, Kostnad, Betalsätt, Access type och Laddare. Överst står **Skapad av** med namn och datum, och en märkning: **Waze feed** (lila), **Redigerare** (grå) eller **Okänd**. Laddstationer som Waze feed har skapat får laddarnas data och beläggning från flödet. Feed-kontot heter *evcs feed 1* och känns igen även när WME inte har läst in namnet. Håll musen över märkningen för mer information. Laddarna läser WPI när du har öppnat fliken med laddarna i WME.
+
+Under Skapad av finns två kontroller som bara använder WME:s egna data:
+
+- **Position:** hur långt stationen ligger från sin adress. WPI mäter till adressens husnummer i WME, eller till närmaste punkt på gatan om husnumret saknas i WME. Under 75 m är grönt, 75–250 m gult och över 250 m rött. Gult eller rött betyder att antingen stationen eller adressen är fel. Föreslår AI:n en annan adress visas även avståndet till den. Ligger adressens gata utanför den inlästa kartan blir rutan grå. Zooma då ut och välj platsen igen.
+- **Dubbletter:** andra laddstationer inom 50 m. Är den ena skapad av Waze feed och den andra inte blir det rött (*trolig dubblett*), andra par blir gula (*möjlig dubblett*).
+- **Visa på kartan** ritar en orange ring runt stationen, en streckad linje till en blå punkt där adressen ligger och röda ringar runt eventuella dubbletter, och zoomar så att allt syns. Klicka igen, eller välj en annan plats, för att ta bort markeringarna.
+
+Kontrollerna hittar grova fel, till exempel fel kvarter, gata eller ort, men inte en station som ligger lite fel på samma parkering.
 
 Under tabellen finns delar som du använder ibland:
 
 - **Flytta plats** skapar en osparad kopia av platsen på en ny position, som du anger med koordinater eller en adress. Bocka för **Radera den gamla platsen** om WPI också ska radera den gamla platsen. Bilder, Google-kopplingen och platsens historik följer inte med. Inget sparas förrän du sparar i WME, och du kan ångra med WME:s ångra-knapp.
-- **Manuell import:** klistra in text om platsen, till exempel svaret från en annan AI-tjänst, text från en webbsida eller egna anteckningar. Gemini tolkar texten utan webbsökning, och förslagen visas i kolumnen Manuell. Svar i WPI-format importeras direkt. **Kopiera WPI-frågan** kopierar WPI:s fråga, så att du kan ställa den i en annan AI-tjänst. **Rensa** tömmer textrutan och kolumnen Manuell.
+- **Manuell import:** klistra in text om platsen, till exempel svaret från en annan AI-tjänst, text från en webbsida eller egna anteckningar. Gemini tolkar texten utan webbsökning, och förslagen visas i kolumnen Manuell. Svar i WPI-format importeras direkt. Små avvikelser i formatet godtas, till exempel en tom lista i stället för en förklaring eller ett felstavat schemanamn som *wpi-ai-07*. **Kopiera WPI-frågan** kopierar WPI:s fråga, så att du kan ställa den i en annan AI-tjänst. **Rensa** tömmer textrutan och kolumnen Manuell.
 - **Granska med AI** använder en egen AI-server. Den kräver en serveradress och behövs inte för granskning med ChatGPT och Gemini. Här finns också fältet **Officiell butikssida**, där du kan klistra in platsens egen webbsida som stöd för Gemini.
 - **Avancerat och felsökning** innehåller **Servicesprofiler** (se avsnittet om servicesprofiler), export av rapport och JSON samt **Diagnostik**.
 
@@ -77,12 +85,15 @@ Några saker att tänka på:
 - **Tillfällig chatt är alltid på.** WPI skickar aldrig en fråga om tillfällig chatt inte går att bekräfta. Då stoppar granskningen i stället.
 - **Google-länken hjälper.** Har platsen en service provider med länk till Google skickar WPI med den. Den innehåller ofta adressen även när adressen saknas i WME.
 - **Officiell butikssida.** Klistra in platsens egen webbsida under **Granska med AI → Officiell butikssida** om Gemini har svårt att hitta rätt källa. WPI hämtar då sidan och skickar med den till Gemini. Adressen kan skrivas med eller utan https://.
-- **Svar utan källor.** Svarar Gemini utan källor har den oftast inte sökt på webben. WPI ställer då frågan en gång till i en ny tillfällig chatt, sist i Gemini-kön. Under väntan är Gemini-rutan blå. Ger även andra försöket inga källor visas en röd varning.
+- **WPI väntar tills Gemini är klar.** Gemini visar ibland först ett snabbt utkast och söker sedan vidare. WPI tar svaret först när Gemini har slutat arbeta, och finns flera svar på sidan tas det med flest källor. Ett svar utan källor godtas först 30 sekunder efter frågan, ifall Gemini söker vidare.
+- **Svar utan källor.** Svarar Gemini utan källor har den oftast inte sökt på webben. WPI ställer då frågan en gång till i en ny tillfällig chatt, sist i Gemini-kön. Under väntan är Gemini-rutan blå. Ger även andra försöket inga källor visas en röd varning. Skriver Gemini själv att webbsökningen inte gick, till exempel *Webbsökning kunde inte genomföras*, görs inget nytt försök. Svaret visas direkt med beskedet att Gemini inte kunde söka.
 - **ChatGPT-flikarna återanvänds.** De ligger kvar mellan granskningar. Stäng dem med **Avsluta GPT-sessioner** under Diagnostik när du är klar för dagen.
 
 ## Kartöversikten och startkön
 
-Kartöversikten (**▦**) listar platserna i den aktuella kartvyn och låter dig starta granskningar av flera platser direkt efter varandra. Klicka på ett platsnamn för att markera platsen i WME.
+Kartöversikten (**▦**) listar platserna i den aktuella kartvyn och låter dig starta granskningar av flera platser direkt efter varandra. Klicka på ett platsnamn för att markera platsen i WME. Den plats som är vald i WME är gulmarkerad med en blå kant i listan, och listan rullar dit. Håll musen över en rad för att se platsen markerad med en orange ring på kartan.
+
+**Storlek.** Dra i höger kant, nederkant eller hörnet för att ändra storleken. Bredden stannar när alla kolumner syns. Höjden går bara att minska, och den valda platsen syns hela tiden, till slut som enda rad. Dubbelklicka på kanten för att återställa. Storleken sparas.
 
 Raden direkt ovanför tabellen förklarar färgerna med samma rutor som i tabellen: till vänster rutorna för GPT och Gemini, till höger WME-fälten.
 
@@ -92,7 +103,7 @@ Raden direkt ovanför tabellen förklarar färgerna med samma rutor som i tabell
 - **Redigerad:** när platsen senast ändrades i WME.
 - **Start, GPT, Gemini, Tid:** starta en granskning, AI:ns läge och hur länge granskningen tagit sedan du klickade.
 - **Kat., Adress, Beskr., Provider, Webb, Tel., Services, Tider:** 🟩 ifyllt, 🟨 kontrollera, 🟥 saknas eller ogiltigt. Rutorna uppdateras direkt när platsen ändras, även innan du sparat. Adress räknar gata, husnummer och ort, och blir gul när någon av dem saknas. Services blir gul när en service saknas som enligt servicesprofilen alltid gäller för verksamhetstypen, till exempel Toalett för en restaurang.
-- **Laddstationer:** finns det laddstationer i listan visas också kolumnerna **Skapad**, **Läge** (Location in venue), **Nätverk**, **Kostnad**, **Betalsätt**, **Åtkomst** och **Laddare**. Skapad visar *Feed* (Waze feed), *Redig.* (redigerare) eller *?*, och räknas inte när kompletta platser döljs. De andra rutorna har samma färger som WME-fälten, och ⬜ grå betyder att WPI inte kan läsa fältet för platsen. Välj då platsen i WME och öppna fliken med fältet. Andra platser har tomma rutor i laddkolumnerna.
+- **Laddstationer:** finns det laddstationer i listan visas också kolumnerna **Skapad**, **Läge** (Location in venue), **Nätverk**, **Kostnad**, **Betalsätt**, **Åtkomst**, **Laddare**, **Position** och **Dubblett**. Skapad visar *Feed* (Waze feed), *Redig.* (redigerare) eller *?*, och räknas inte när kompletta platser döljs. Position och Dubblett är samma kontroller som i panelen, se Panelen i WME. De räknas bara som ofullständiga när de är gula eller röda. Håll musen över rutan för att se avståndet eller vilken station det gäller. De andra rutorna har samma färger som WME-fälten, och ⬜ grå betyder att WPI inte kan läsa fältet för platsen. Välj då platsen i WME och öppna fliken med fältet. Andra platser har tomma rutor i laddkolumnerna.
 
 **Filter:** välj kategorier, dölj platser där alla WME-fält är ifyllda (även om ett AI-svar inte är markerat), eller filtrera på senaste redigering med **Redigerade**. Där väljer du *alla*, *äldre än* (platser som inte redigerats under perioden) eller *senaste* (bara platser som redigerats under perioden), och antalet dagar från 1 till 365. Listan uppdateras av sig själv när WME har läst in nya kartdata och när en plats ändras. **Läs om kartvyn** ritar om listan om den inte har hängt med.
 
@@ -170,7 +181,9 @@ Du bestämmer vilka förslag som förs in, och du sparar alltid själv med WME:s
 3. Kontrollera platsen i WME:s eget redigeringsfält.
 4. Spara i WME. När WPI ser att ändringarna sparats blir platsens ruta svart i kartöversikten.
 
-Vill du ångra innan du sparat använder du WME:s ångra-knapp som vanligt. För laddstationer lägger **✎** in laddaren i WME:s formulär för nya laddare. Importerade laddare är låsta i WME och kan inte ändras av WPI. Saknar platsen adress helt i WME använder WPI kartområdets län och land när gata, husnummer eller ort läggs in.
+Vill du ångra innan du sparat använder du WME:s ångra-knapp som vanligt.
+
+**Laddstationer.** ✎ och Alla → WME fungerar för Location in venue, Network, Kostnad, Betalsätt och Access type. Network väljs ur WME:s lista över nätverk, och ett entydigt kortare namn räcker, till exempel *Vattenfall* för *Vattenfall InCharge*. Betalsätt läggs till: de betalsätt som redan finns i WME tas inte bort, även om de inte står i förslaget. Location in venue får vara högst 270 tecken. För Laddare lägger **✎** in laddaren i WME:s formulär för nya laddare. Importerade laddare är låsta i WME och kan inte ändras av WPI. Saknar platsen adress helt i WME använder WPI kartområdets län och land när gata, husnummer eller ort läggs in.
 
 **Alla → WME.** Under varje AI-kolumn finns **Alla → WME**, som lägger in alla den AI:ns förslag på en gång. Rader med förslag har en kryssruta till höger om fältnamnet. Bocka ur de fält du inte vill ha med: raden blir grå och knappen visar till exempel **Valda (9) → WME**, med antalet fält som läggs in. Valen gäller tills du väljer en annan plats. Håll musen över knappen för att se hela texten.
 
@@ -212,6 +225,8 @@ Meddelanden som kräver att du gör något visas i rött i panelen och i kartöv
 | Gemini visar en annan fråga än den WPI skickade. Svaret används inte. | Starta om granskningen. |
 | WPI kunde inte fylla i hela frågan i Geminis skrivfält. | Starta om Gemini-granskningen. Kvarstår felet: skicka AI-loggen. |
 | WPI såg inget läsbart slutsvar i Gemini-chatten. | Starta om granskningen. Kvarstår felet: titta i Gemini-fliken om svaret syns och skicka AI-loggen. |
+| WPI förkastade Geminis slutsvar: … | Geminis svar gick inte att använda, av skälet som står efter kolonet. Starta om granskningen. Kvarstår felet: skicka AI-loggen och gärna Geminis svar. |
+| Gemini kunde inte söka på webben och gav inga källor. | Gemini skrev själv att webbsökningen inte gick. Jämför med ChatGPT, eller granska med Gemini igen senare. |
 | GPT stoppades efter 10 minuter utan komplett svar | Titta i ChatGPT-fliken efter felmeddelanden eller gränser, och starta om. |
 | Kunde inte bekräfta att frågan skickades. | Titta i ChatGPT-fliken innan du försöker igen, så att frågan inte skickas två gånger. |
 | Alla GPT-platser är upptagna / Alla Gemini-granskningar pågår | Vänta tills någon granskning är klar och klicka Start igen. |
@@ -220,6 +235,9 @@ Meddelanden som kräver att du gör något visas i rött i panelen och i kartöv
 | Gemini har nått sin användningsgräns. | Vänta tills gränsen återställs, eller granska med GPT. WPI stoppar de Gemini-granskningar som inte hunnit skickas. |
 | ChatGPT har nått sin användningsgräns. | Vänta tills gränsen återställs, eller granska med Gemini. WPI stoppar de GPT-granskningar som inte hunnit skickas. |
 | Gemini gav inga källor, inte heller i en ny chatt. | Kontrollera Geminis förslag extra noga, eller jämför med ChatGPT. |
+| Hittade inte Location in place / Network / Kostnad / Betalningssätt i WME. | Välj laddstationen i WME, öppna fliken Allmänt och klicka ✎ igen. |
+| Nätverket "…" finns inte entydigt i WME:s lista. | Välj nätverket själv i WME. WPI väljer bara när namnet passar ett enda nätverk. |
+| Okänt betalsätt: … | Välj betalsättet själv i WME. WPI känner igen WME:s betalsätt på svenska och engelska. |
 | ChatGPT-fliken stängdes innan svaret kom. | Starta om GPT-granskningen. |
 | Den gamla platsen kunde inte raderas. | Flyttkopian är skapad. Radera den gamla platsen själv i WME. |
 | Adressen i Officiell butikssida kan inte användas. | Skriv en hel adress, till exempel https://exempel.se, eller töm fältet. |

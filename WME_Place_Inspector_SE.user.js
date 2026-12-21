@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.29
+// @version      0.18.38
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -33,7 +33,7 @@
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.29';
+const WPI_DIAG_VERSION='0.18.38';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -93,6 +93,12 @@ const WPI_CHATGPT_LIMIT_MESSAGE='ChatGPT har nått sin användningsgräns. Vänt
 // Gemini avstår ibland från webbsökning och svarar utan källor: i 0.18.0 vartannat svar
 // (6–9 s, under 1 120 tecken). WPI frågar då om en gång i en ny tillfällig chatt (0.18.1).
 const WPI_GEMINI_NO_SOURCES_MESSAGE='Gemini gav inga källor, inte heller i en ny chatt. Kontrollera Geminis förslag extra noga eller jämför med ChatGPT.';
+// 0.18.37: Gemini skriver själv att webbsökningen inte gick. Ett nytt försök hjälpte inte en enda
+// gång 20 dec 2026 (sju försök), så WPI importerar direkt och säger det.
+// 0.18.38: ett Gemini-svar utan källor godtas först 30 s efter frågan, ifall Gemini söker vidare.
+const GEMINI_WEAK_ANSWER_WAIT_MS=30000;
+const WPI_GEMINI_NO_SEARCH_MESSAGE='Gemini kunde inte söka på webben och gav inga källor. Jämför med ChatGPT.';
+const geminiSaysSearchFailed=summary=>/webbs[öo]k\w*[^.]{0,60}(kunde\s+inte|inte\s+(genomf|utf|möjlig|tillgänglig|kunnat)|misslyck|ej\s+möjlig|systembegränsning)|(kunde\s+inte|kan\s+inte|inte\s+kunnat)\s+(söka|genomföra\s+(en\s+)?(webb)?sökning)/i.test(String(summary??''));
 const WPI_SOURCE_HINT_MESSAGE='Adressen i Officiell butikssida kan inte användas. Skriv till exempel https://exempel.se eller töm fältet.';
 // En ChatGPT-flik som stängs mitt i en granskning (0.18.3). Före 0.18.3 väntade WME tills
 // granskningen stoppades för hand eller efter 10 minuter.
@@ -343,6 +349,15 @@ const expandCompactWpiAnswer=(data,wmeValues)=>{
    row[2]=row[2].map(String).map(value=>value.trim()).filter(Boolean).join(', ');
   }
   const stringCount=localValues?4:5;
+  // 0.18.34: förklaringen (och förslaget i det långa formatet) kan också komma som lista, till
+  // exempel [] i stället för "". Källistan sist i raden rörs inte.
+  if(Array.isArray(row)&&row.length===stringCount+1){
+   for(let position=2;position<stringCount;position++){
+    const value=row[position];
+    if(Array.isArray(value)&&value.every(item=>['string','number'].includes(typeof item)))
+     row[position]=value.map(String).map(item=>item.trim()).filter(Boolean).join(position===stringCount-1?' ':', ');
+   }
+  }
   if(!Array.isArray(row)||row.length!==stringCount+1||
      !row.slice(0,stringCount).every(value=>typeof value==='string')){
    const error=Error('Ogiltigt format på kontrollrad '+(index+1)+'.');
@@ -501,6 +516,12 @@ if(location.hostname==='gemini.google.com'){
   const responseGenerating=()=>deepQueryAll(strongGenerationSelector).some(activeButton);
   // Diagnos: vilka av WPI:s egna "svarar fortfarande"-selektorer som träffar just nu.
   const activeIndicators=()=>generationSelector.split(',').filter(selector=>deepQueryAll(selector).some(activeButton));
+  // 0.18.38: Geminis nya sida (december 2026) har inte de gamla elementen. En synlig stoppknapp
+  // känns igen på etikett, titel eller stoppikon, oavsett element och klassnamn.
+  const STOP_LABEL_RE=/(^|\s)(stop|stoppa)(\s|$)|stop\s+(response|generating)|stoppa\s+(svar|generer)/i;
+  const newPageGenerating=()=>deepQueryAll('button,[role="button"]').some(element=>activeButton(element)&&(
+   STOP_LABEL_RE.test(element.getAttribute('aria-label')||'')||STOP_LABEL_RE.test(element.getAttribute('title')||'')||
+   !!element.querySelector?.('mat-icon[fonticon="stop"],[data-mat-icon-name="stop"],[data-icon="stop"]')));
   // Felorsak för loggen utan citerad svars- eller sidtext och utan siffror.
   const diagReason=message=>String(message||'').replace(/"[^"]*"/g,'"…"').replace(/'[^']*'/g,"'…'")
    .replace(/\d/g,'#').slice(0,140);
@@ -941,20 +962,39 @@ if(location.hostname==='gemini.google.com'){
    if(document.body)sources.push({kind:'page',node:document.body,text:String(document.body.innerText??document.body.textContent??'')});
    return sources;
   };
-  let fallbackKey='',fallbackFound=null;
+  let fallbackKey='',fallbackFound=null,fallbackRejected=null,fallbackCandidates=0;
+  // Ingen arr() här: Gemini-delen körs innan den definieras längre ned i skriptet.
+  const answerSourceCount=answer=>{try{const list=parseWpiJson(answer).value?.sources;return Array.isArray(list)?list.length:0;}catch(_){return 0;}};
+  // Ett svar från Gemini, inte frågans mall: rätt plats-ID och minst en kontrollrad.
+  const looksLikeOwnAnswer=slice=>{
+   try{
+    const value=parseWpiJson(slice).value;
+    return String(value?.placeId)===String(chatJob.placeId)&&Array.isArray(value?.checks)&&value.checks.length>0;
+   }catch(_){return false;}
+  };
   const fallbackAnswer=()=>{
    const items=fallbackSources().flatMap(source=>wpiJsonSlices(source.text).map(slice=>({...source,slice})));
    const key=JSON.stringify(items.map(item=>item.slice));
    if(key===fallbackKey)return fallbackFound;
-   fallbackKey=key;fallbackFound=null;
+   fallbackKey=key;fallbackFound=null;fallbackRejected=null;fallbackCandidates=0;
    // Frågans mall ger alltid ett tolkningsfel. Det ska inte påverka svarets felorsak eller loggen.
    const saved=[lastAnswerIssue,lastAnswerParsed,jsonShapeLogged];
    jsonShapeLogged=true;
    try{
+    // 0.18.38: alla godkända svar på sidan jämförs. Flest källor vinner, vid lika det senare,
+    // så att ett snabbt utkast utan sökning inte tar över Geminis slutliga svar.
+    const accepted=new Set();
     for(const item of items){
      const answer=readAnswer([item.slice]);
-     if(answer){fallbackFound={answer,raw:item.slice,kind:item.kind,node:item.node};break;}
+     if(answer){
+      accepted.add(answer);
+      const sources=answerSourceCount(answer);
+      if(!fallbackFound||sources>=fallbackFound.sources)fallbackFound={answer,raw:item.slice,kind:item.kind,node:item.node,sources};
+      continue;
+     }
+     if(!fallbackRejected&&looksLikeOwnAnswer(item.slice))fallbackRejected={raw:item.slice,issue:String(lastAnswerIssue||'')};
     }
+    fallbackCandidates=accepted.size;
    }finally{[lastAnswerIssue,lastAnswerParsed,jsonShapeLogged]=saved;}
    return fallbackFound;
   };
@@ -1613,7 +1653,8 @@ if(location.hostname==='gemini.google.com'){
     let answerDeadline=Date.now()+240000;
     let expectedQueries=chatJob.discoveryPrompt?2:1;
     let answer='',lastReading='',lastChanged=Date.now(),responseSeen=false,correctionSent=false,answerPath='';
-    let lastNoticeCheck=0,lastFallbackCheck=0,fallbackRaw='',fallbackChangedAt=0,structureLogged=false;
+    let lastNoticeCheck=0,lastFallbackCheck=0,fallbackRaw='',fallbackChangedAt=0,structureLogged=false,rejectedRaw='',rejectedAt=0;
+    let fallbackText='',fallbackVersions=0,fallbackSawGenerating=false;
     while(jobIsActive()&&Date.now()<answerDeadline){
      if(!responseSeen&&Date.now()-lastNoticeCheck>=2000&&Date.now()-(reviewSentAt||lastChanged)>=6000){
       lastNoticeCheck=Date.now();
@@ -1634,13 +1675,33 @@ if(location.hostname==='gemini.google.com'){
       }
       const found=fallbackAnswer();
       if(!found)showJsonAsCode();
+      // 0.18.34: ett eget svar som inte går att importera och som legat stilla i 10 s avslutar
+      // granskningen med felorsaken, i stället för att vänta ut fyraminutersgränsen.
+      if(!found&&fallbackRejected){
+       if(fallbackRejected.raw!==rejectedRaw){rejectedRaw=fallbackRejected.raw;rejectedAt=Date.now();}
+       else if(Date.now()-rejectedAt>=10000&&!responseGenerating()){
+        rawFinalAnswer=fallbackRejected.raw;
+        lastAnswerIssue=fallbackRejected.issue||'Svaret kunde inte importeras.';
+        wpiDiag('gemini-fallback-rejected',{issue:lastAnswerIssue.split(':')[0].slice(0,80),stableMs:Date.now()-rejectedAt},chatJob.token);
+        break;
+       }
+      }
       if(found){
-       if(found.raw!==fallbackRaw){fallbackRaw=found.raw;fallbackChangedAt=Date.now();}
+       // 0.18.38: före denna version godtogs svaret efter 2–3 s stillhet även medan Gemini arbetade,
+       // eftersom de gamla stopptecknen saknas på den nya sidan. Fliken stängdes och ett senare svar
+       // med webbsökning gick förlorat (laddstationer 20 dec). Nu krävs att Gemini är klar, högst 20 s
+       // väntan om stopptecknet hänger kvar, och ett svar utan källor får vänta tills 30 s efter frågan.
+       if(found.answer!==fallbackText){fallbackText=found.answer;fallbackRaw=found.raw;fallbackChangedAt=Date.now();fallbackVersions++;}
        const stable=Date.now()-fallbackChangedAt;
-       if(stable>=2000&&(!responseInProgress()||stable>=(document.hidden?3000:8000))){
+       const generating=responseGenerating()||newPageGenerating();
+       if(generating)fallbackSawGenerating=true;
+       const sinceSend=Date.now()-(reviewAcceptedAt||reviewSentAt||fallbackChangedAt);
+       const weak=!found.sources;
+       if(stable>=(generating?20000:3000)&&(!weak||sinceSend>=GEMINI_WEAK_ANSWER_WAIT_MS)){
         answer=found.answer;rawFinalAnswer=found.raw;answerPath||=location.pathname;
         wpiDiag('gemini-answer-fallback',{kind:found.kind,node:found.kind==='page'?'':nodePath(found.node),
-         stableMs:stable,...chatStructure()},chatJob.token);
+         stableMs:stable,sinceSendMs:sinceSend,generating,sawGenerating:fallbackSawGenerating,versions:fallbackVersions,
+         candidates:fallbackCandidates,sources:found.sources,indicators:activeIndicators(),...chatStructure()},chatJob.token);
         break;
        }
       }
@@ -1761,11 +1822,13 @@ if(location.hostname==='gemini.google.com'){
     const sourceCount=geminiAnswerSourceCount(answer);
     let noSources=false;
     // Inklistrad text har oftast inga källänkar. Där är ett svar utan källor det väntade.
+    let searchFailed=false;
     if(sourceCount===0&&chatJob.purpose!=='pasted-text'){
      const searchRetryKey=base+'-search-retry';
      const searchRetries=Number(GM_getValue(searchRetryKey,0))||0;
-     wpiDiag('gemini-no-sources',{attempt:searchRetries+1,chars:answer.length,flow},chatJob.token);
-     if(searchRetries<1&&chatJob.temporary){
+     try{searchFailed=geminiSaysSearchFailed(parseWpiJson(answer).value?.summary);}catch(_){searchFailed=false;}
+     wpiDiag('gemini-no-sources',{attempt:searchRetries+1,chars:answer.length,flow,searchFailed},chatJob.token);
+     if(searchRetries<1&&chatJob.temporary&&!searchFailed){
       GM_setValue(searchRetryKey,searchRetries+1);
       requeueWithoutSources();
       return;
@@ -1774,7 +1837,7 @@ if(location.hostname==='gemini.google.com'){
     }
     wpiDiag('gemini-answer-ready',{chars:answer.length,sources:sourceCount,transport:chatJob.transport},chatJob.token);
     GM_setValue(base+'-answer',{
-     json:answer,noSources,sourceUrls:evidence?.map(page=>page.url)||[],
+     json:answer,noSources,searchFailed,sourceUrls:evidence?.map(page=>page.url)||[],
      baseHouseNumberSources:evidence?.length&&evidence.every(page=>page.metadataPartialAddress)?
       evidence.map(page=>({title:page.title||'Butikssidan',url:page.url})):[],
      manualBaseHouseNumberSource:chatJob.manualBaseHouseNumberSource,
@@ -3179,7 +3242,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.29', host=unsafeWindow;
+const VERSION='0.18.38', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).
@@ -3691,7 +3754,24 @@ function repairInvalidEscapes(input){
 
 // A model may emit JavaScript-style punctuation even when asked for JSON.
 // Only repair separators and known top-level keys outside quoted strings.
+// 0.18.37: Gemini skriver ibland schemanamnet fel, oftast "wpi-ai-07" i stället för "wpi-ai-0.7"
+// (20 dec 2026: tio laddstationssvar avvisades). Skrivvarianter av rätt schema rättas här, så att
+// Gemini, ChatGPT och manuell import tolkar likadant. Andra scheman (t.ex. wpi-ai-source-1) rörs inte.
+// Funktionsdeklaration (inte const): Gemini-delen av skriptet körs innan denna rad nås.
+function normalizeWpiSchemaVersion(version){
+ const match=String(version??'').match(/^\s*wpi[-_ ]?ai[-_ ]?v?0[.,]?([567])(?:\.0)?\s*$/i);
+ return match?'wpi-ai-0.'+match[1]:version;
+}
 function parseWpiJson(input){
+ const parsed=parseWpiJsonRaw(input);
+ const value=parsed?.value;
+ if(value&&typeof value==='object'&&!Array.isArray(value)&&value.schemaVersion!==undefined){
+  const fixed=normalizeWpiSchemaVersion(value.schemaVersion);
+  if(fixed!==value.schemaVersion){value.schemaVersion=fixed;parsed.schemaFixed=true;}
+ }
+ return parsed;
+}
+function parseWpiJsonRaw(input){
  const cleaned=repairInvalidEscapes(input);
  try{return {value:JSON.parse(cleaned.text),repaired:cleaned.repairs>0};}
  catch(originalError){
@@ -3807,42 +3887,6 @@ function parseAi(raw,expectedId,wmeValues){
  const openingHoursNote=(openingHoursNoteText&&openingHoursNoteSources.length)?{text:openingHoursNoteText,sources:openingHoursNoteSources}:null;
  const normalizedChecks=[...checks];
  return {schemaVersion:data.schemaVersion,placeId:String(data.placeId),placeName:String(data.placeName??''),summary:String(data.summary??'').slice(0,1000),verifiedOpeningHours,categorySuggestion,descriptionSuggestion,openingHoursNote,checks:normalizedChecks,importedAt:new Date().toISOString()};
-}
-
-function addressDiagnostics(r){
- const a=r?.address||{}, v=r?.place||{};
- const visible=[];
- const labels=['city','ort','stad','locality','kommun','street','gata','gatunamn','house number','housenumber','husnummer'];
- for(const el of [...document.querySelectorAll('input,select,textarea,[role="combobox"],[role="textbox"],label')]){
-  if(!visibleElement(el))continue;
-  const meta=[
-   el.tagName,
-   el.getAttribute('aria-label')||'',
-   el.getAttribute('placeholder')||'',
-   el.getAttribute('name')||'',
-   el.id||'',
-   el.matches('input,select,textarea')?(el.value||''):(el.textContent||'')
-  ].join(' | ').replace(/\s+/g,' ').trim();
-  const n=norm(meta);
-  if(labels.some(x=>n.includes(norm(x))))visible.push(meta.slice(0,350));
-  if(visible.length>=40)break;
- }
- return JSON.stringify({
-  version:VERSION,
-  placeId:String(v.id||''),
-  placeName:String(v.name||''),
-  venueAddress:a,
-  extracted:{
-   cityBySdk:objectName(a.city),
-   streetBySdk:objectName(a.street),
-   houseNumberBySdk:a.houseNumber??null,
-   cityBySelect:wmeCityFromDom(),
-   cityByUi:editorField(['city','ort','stad','locality','kommun']),
-   streetByUi:editorField(['street','street name','gata','gatunamn']),
-   houseNumberByUi:editorField(['house number','housenumber','husnummer'])
-  },
-  visibleAddressCandidates:visible
- },null,2);
 }
 
 const reportText=r=>[`WME PLACE INSPECTOR SE v${VERSION}`,`Tid: ${r.exportedAt}`,`ID: ${r.place?.id}`,`Namn: ${r.place?.name}`,`Profil: ${r.audit.profile.label}`,`Kategorier: ${r.audit.categories.join(', ')}`,`WME adress: ${json(r.address)}`,`WME telefon: ${r.place?.phone||''}`,`WME webbplats: ${r.place?.url||''}`,`WME öppettider: ${json(r.place?.openingHours)}`,'','LOKAL KONTROLL',...r.audit.findings.map(f=>`[${f.level}] ${f.field}: ${f.detail}`),'','VERIFIERADE ÖPPETTIDER',r.ai?.verifiedOpeningHours?.value||'Inga separat verifierade öppettider.','','KATEGORIFÖRSLAG',r.ai?.categorySuggestion?.text||'Inget källbelagt förslag.','','BESKRIVNINGSFÖRSLAG',r.ai?.descriptionSuggestion?.text||'Inget källbelagt förslag.','', 'AI-KONTROLL',...(r.ai?[r.ai.summary,...r.ai.checks.map(f=>`[${f.status}] ${f.field} | WME: ${f.wmeValue} | Förslag: ${f.suggestedValue} | ${f.explanation} | Källor: ${f.sources.map(x=>x.url).join(', ')}`)]:['Ej importerad.']),'','Varken förslag eller avvikelser är automatiskt fastställda kartfel. Inga ändringar görs i WME.'].join('\n');
@@ -4240,6 +4284,43 @@ function install(sdk){console.log('[WPI] Start v'+VERSION);refreshServiceProfile
   if(k==='accesstype'||k==='atkomsttyp')return 'accessType';
   if(k==='chargers'||k==='laddare'||k==='laddstolpar'||k==='chargingpoints'||k==='laddpunkter')return 'chargers';
   return '';
+ }
+ // 0.18.35: flyttad hit från toppnivån. Den använder hjälpfunktioner i denna del av skriptet och
+ // föll därför med ReferenceError när knappen för adressdiagnos användes.
+ function addressDiagnostics(r){
+  const a=r?.address||{}, v=r?.place||{};
+  const visible=[];
+  const labels=['city','ort','stad','locality','kommun','street','gata','gatunamn','house number','housenumber','husnummer'];
+  for(const el of [...document.querySelectorAll('input,select,textarea,[role="combobox"],[role="textbox"],label')]){
+   if(!visibleElement(el))continue;
+   const meta=[
+    el.tagName,
+    el.getAttribute('aria-label')||'',
+    el.getAttribute('placeholder')||'',
+    el.getAttribute('name')||'',
+    el.id||'',
+    el.matches('input,select,textarea')?(el.value||''):(el.textContent||'')
+   ].join(' | ').replace(/\s+/g,' ').trim();
+   const n=norm(meta);
+   if(labels.some(x=>n.includes(norm(x))))visible.push(meta.slice(0,350));
+   if(visible.length>=40)break;
+  }
+  return JSON.stringify({
+   version:VERSION,
+   placeId:String(v.id||''),
+   placeName:String(v.name||''),
+   venueAddress:a,
+   extracted:{
+    cityBySdk:objectName(a.city),
+    streetBySdk:objectName(a.street),
+    houseNumberBySdk:a.houseNumber??null,
+    cityBySelect:wmeCityFromDom(),
+    cityByUi:editorField(['city','ort','stad','locality','kommun']),
+    streetByUi:editorField(['street','street name','gata','gatunamn']),
+    houseNumberByUi:editorField(['house number','housenumber','husnummer'])
+   },
+   visibleAddressCandidates:visible
+  },null,2);
  }
  function objectName(x){
   if(typeof x==='string'||typeof x==='number') return String(x);
@@ -4875,6 +4956,62 @@ function providerTextsFromData(v){
   return candidates[0]||'';
  }
 
+ // 0.18.35: WME:s laddstationsformulär (december 2026) har inga egna klasser på kontrollerna.
+ // De hittas via etiketten i WME:s redigeringspanel, med de äldre klasserna som reserv.
+ // Strukturen och skrivvägarna är verifierade i WME:s övningsläge 20 dec 2026:
+ //  Location in place: wz-textarea, värdet läses av WME först vid blur.
+ //  Network och Betalningssätt: wz-autocomplete med getItems() och selectItem({id,text}).
+ //  Kostnad: wz-select med wz-option value=COST_TYPE_UNSPECIFIED/FREE/FEE.
+ const CHARGING_UI_LABELS={
+  locationInVenue:[/^location in (place|venue)$/i,/^plats i (lokalen|platsen)$/i,/^placering$/i],
+  network:[/^network$/i,/^natverk$/i],
+  paymentMethods:[/^betalningssatt$/i,/^betalsatt$/i,/^payment methods?$/i]
+ };
+ function chargingEditPanel(){return document.querySelector('#edit-panel')||document;}
+ function chargingUiLabel(key){
+  const patterns=CHARGING_UI_LABELS[key]||[];
+  const text=el=>cleanUiValue(el.textContent).normalize('NFKD').replace(/[\u0300-\u036f]/g,'');
+  return [...chargingEditPanel().querySelectorAll('wz-label')].find(el=>patterns.some(p=>p.test(text(el))))||null;
+ }
+ // Närmaste kontroll efter etiketten: högst tre nivåer upp, så att grannfältets kontroll inte väljs.
+ function chargingControlNearLabel(key,selector){
+  const label=chargingUiLabel(key);
+  for(let node=label?.parentElement,level=0;node&&level<3;node=node.parentElement,level++){
+   const found=node.querySelector(selector);
+   if(found)return found;
+  }
+  return null;
+ }
+ function chargingLegacyControl(selector){
+  try{
+   for(const root of (typeof allShadowRoots==='function'?allShadowRoots():[document])){
+    const found=root.querySelector(selector);
+    if(found)return found;
+   }
+  }catch(_){}
+  return null;
+ }
+ function chargingUiControl(key){
+  if(key==='locationInVenue')return chargingControlNearLabel(key,'wz-textarea')||
+   chargingLegacyControl('.charging-station-location-in-venue-control wz-textarea');
+  if(key==='network')return chargingControlNearLabel(key,'wz-autocomplete')||
+   chargingLegacyControl('.charging-station-network-control-autocomplete wz-autocomplete');
+  if(key==='paymentMethods')return chargingControlNearLabel(key,'.wz-multiselect wz-autocomplete')||
+   chargingEditPanel().querySelector('.wz-multiselect wz-autocomplete');
+  if(key==='cost'){
+   // Språkoberoende: väljaren med WME:s kostnadskoder.
+   const option=chargingEditPanel().querySelector('wz-select wz-option[value="COST_TYPE_UNSPECIFIED"]');
+   return option?.closest('wz-select')||chargingLegacyControl('wz-select[label="Kostnad"]');
+  }
+  return null;
+ }
+ // Valda betalsätt visas som wz-image-chip i ett kort bredvid kontrollen.
+ function chargingPaymentCard(){
+  const ac=chargingUiControl('paymentMethods');
+  return ac?.closest('.wz-multiselect')?.querySelector('.wz-multiselect-card')||
+   chargingLegacyControl('.wz-multiselect-card');
+ }
+
  function chargingFieldValue(key){
   try{
    const roots=typeof allShadowRoots==='function'?allShadowRoots():[document];
@@ -4888,7 +5025,7 @@ function providerTextsFromData(v){
    };
 
    if(key==='locationInVenue'){
-    const ta=firstDeep('.charging-station-location-in-venue-control wz-textarea');
+    const ta=chargingUiControl('locationInVenue');
     if(!ta)return '';
 
     // WME exponerar värdet som value-attribut/property på wz-textarea.
@@ -4901,7 +5038,7 @@ function providerTextsFromData(v){
    }
 
    if(key==='network'){
-    const ac=firstDeep('.charging-station-network-control-autocomplete wz-autocomplete');
+    const ac=chargingUiControl('network');
     if(!ac)return '';
 
     const extractNetworkValue=value=>{
@@ -4968,7 +5105,7 @@ function providerTextsFromData(v){
    }
 
    if(key==='cost'){
-    const sel=firstDeep('wz-select[label="Kostnad"]');
+    const sel=chargingUiControl('cost');
     if(!sel)return '';
 
     const raw=String(sel.value??sel.getAttribute?.('value')??'').trim();
@@ -4986,7 +5123,7 @@ function providerTextsFromData(v){
    }
 
    if(key==='paymentMethods'){
-    const card=firstDeep('.wz-multiselect-card');
+    const card=chargingPaymentCard();
     if(!card)return '';
 
     const vals=[...card.querySelectorAll('wz-image-chip')]
@@ -5027,11 +5164,10 @@ function providerTextsFromData(v){
  // Finns fältets kontroll i WME-panelen? Då är ett tomt värde verkligen tomt.
  function chargingFieldPresent(key){
   try{
+   if(['locationInVenue','network','cost','paymentMethods'].includes(key))return !!chargingUiControl(key);
+   if(key!=='accessType')return false;
    const roots=typeof allShadowRoots==='function'?allShadowRoots():[document];
-   const selector={locationInVenue:'.charging-station-location-in-venue-control wz-textarea',
-    network:'.charging-station-network-control-autocomplete wz-autocomplete',cost:'wz-select[label="Kostnad"]',
-    paymentMethods:'.wz-multiselect-card',accessType:'input[type="radio"][name="accessType"]'}[key];
-   return !!selector&&roots.some(root=>root.querySelector(selector));
+   return roots.some(root=>root.querySelector('input[type="radio"][name="accessType"]'));
   }catch(_){return false;}
  }
 
@@ -5230,6 +5366,9 @@ function providerTextsFromData(v){
  // och beläggning från flödet. Skaparen läses från platsens modificationData i SDK. Är det ett
  // användar-id slås namnet upp i WME:s äldre datamodell. Feed känns igen på ordet "feed" i namnet.
  const WAZE_FEED_RE=/feed/i;
+ // 0.18.36: feed-kontots användar-id. WME läser bara in användarnamn för vissa platser, så utan
+ // detta blev feed-stationer ofta "Okänd" i SPK. Sett i WME 20 dec 2026: 1778360296 = "evcs feed 1".
+ const WAZE_FEED_USER_IDS=new Map([['1778360296','evcs feed 1']]);
  let chargingOriginLogged=false;
  function chargingOrigin(venueId){
   const id=String(venueId||'');
@@ -5247,7 +5386,8 @@ function providerTextsFromData(v){
    }catch(_){return '';}
   };
   const createdRaw=meta?.createdBy??legacy?.createdBy??null,updatedRaw=meta?.updatedBy??legacy?.updatedBy??null;
-  const createdBy=userName(createdRaw),updatedBy=userName(updatedRaw);
+  const knownFeed=raw=>raw!==null&&raw!==undefined?WAZE_FEED_USER_IDS.get(String(raw))||'':'';
+  const createdBy=userName(createdRaw)||knownFeed(createdRaw),updatedBy=userName(updatedRaw)||knownFeed(updatedRaw);
   const imported=!!chargingDataCache.get(id)?.chargersImported||!!chargerCache.get(id)?.imported;
   const kind=createdBy?(WAZE_FEED_RE.test(createdBy)?'feed':'editor'):imported?'feed':'unknown';
   const day=ms=>Number(ms)>0?new Date(Number(ms)).toISOString().slice(0,10):'';
@@ -6236,9 +6376,10 @@ function currentFieldValue(r,key){
   const originLine=origin?`<div data-wpi-charging-origin style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:4px 5px;border-bottom:1px solid #c8d0d4;font-size:11px;line-height:1.3">
     <b>Skapad av</b> <span style="overflow-wrap:anywhere">${esc(origin.createdBy||(origin.createdId?'användar-id '+origin.createdId:'okänd'))}${origin.createdOn?` · ${esc(origin.createdOn)}`:''}</span>
     ${chargingOriginPill(origin)}</div>`:'';
+  const positionBlock=isChargingStation(r)&&r.place?.id?chargingPositionBlock(r):'';
 
   return `<div style="border-top:1px solid #c8d0d4;margin-top:7px;padding-top:2px">
-    ${originLine}${header}${rows}
+    ${originLine}${positionBlock}${header}${rows}
     <div style="display:grid;grid-template-columns:${cols};gap:0;padding-top:5px">
      <div></div>
      <div class="wpi-ai-column">${editing
@@ -7046,19 +7187,143 @@ async function addGoogleProvider(){
 
   return chosen.txt;
  }
- async function setChargingLocationInVenue(value){
-  const roots=allShadowRoots();
-  const ta=roots.map(root=>root.querySelector('.charging-station-location-in-venue-control wz-textarea')).find(Boolean);
-  if(!ta)throw Error('Hittade inte Location in venue. Öppna fliken Allmänt.');
-
-  setCustomElementText(ta,value);
-  await sleep(180);
-
-  for(let i=0;i<6;i++){
-   await sleep(80);
-   if(cleanUiValue(chargingFieldValue('locationInVenue'))===cleanUiValue(value))return;
+ // 0.18.35: skrivning av laddstationsfält. Före 0.18.35 saknades funktionerna för Network,
+ // Kostnad och Betalsätt helt, och Location in venue använde en klass som WME tagit bort.
+ // Varje funktion kontrollerar resultatet i WME:s datamodell, inte bara i formuläret.
+ async function chargingControlOrGeneralTab(key,name){
+  let control=chargingUiControl(key);
+  if(!control){
+   try{await openGeneralTab();}catch(_){}
+   for(let i=0;i<10&&!control;i++){await sleep(100);control=chargingUiControl(key);}
   }
-  throw Error('Location in venue kunde inte registreras i WME.');
+  if(!control)throw Error('Hittade inte '+name+' i WME. Öppna fliken Allmänt.');
+  return control;
+ }
+ async function chargingAutocompleteItems(ac){
+  if(typeof ac?.getItems!=='function'||typeof ac?.selectItem!=='function')
+   throw Error('WME:s listkontroll saknar de funktioner WPI använder. Välj manuellt.');
+  let items=ac.getItems('');
+  if(items&&typeof items.then==='function')items=await items;
+  return arr(items).filter(item=>item&&has(item.id));
+ }
+ async function waitForCharging(check,tries=12){
+  for(let i=0;i<tries;i++){
+   await sleep(100);
+   try{if(check())return true;}catch(_){}
+  }
+  return false;
+ }
+ function chargingVenueId(){return String(current?.place?.id||'');}
+ // 0.18.35: saknades tidigare men anropas av beskrivningens reservväg. Sätter värdet på en
+ // wz-textarea/wz-text-input (eller vanlig textarea/input) och skickar händelserna WME lyssnar på.
+ function setCustomElementText(control,text){
+  const value=String(text??'');
+  const inner=control.matches?.('textarea,input')?control:
+   (control.shadowRoot?.querySelector('textarea,input')||control.querySelector?.('textarea,input'));
+  try{control.value=value;}catch(_){}
+  if(inner&&inner!==control){
+   inner.value=value;
+   inner.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
+   inner.dispatchEvent(new Event('change',{bubbles:true,composed:true}));
+  }else{
+   control.dispatchEvent(new Event('input',{bubbles:true,composed:true}));
+   control.dispatchEvent(new Event('change',{bubbles:true,composed:true}));
+  }
+  control.dispatchEvent(new FocusEvent('focusout',{bubbles:true,composed:true}));
+ }
+
+ async function setChargingLocationInVenue(value){
+  const venueId=chargingVenueId();
+  const wanted=cleanUiValue(value);
+  if(wanted.length>270)throw Error('Location in place blir längre än WME:s gräns 270 tecken. Korta texten först.');
+  const ta=await chargingControlOrGeneralTab('locationInVenue','Location in place');
+  ta.value=wanted;
+  // WME läser fältet först när det tappar fokus (onBlur i WME:s formulär).
+  ta.dispatchEvent(new FocusEvent('focusout',{bubbles:true,composed:true}));
+  ta.dispatchEvent(new FocusEvent('blur',{composed:true}));
+  const stored=()=>{
+   const model=chargingModelData(venueId);
+   return model&&model.locationInVenue!==undefined?cleanUiValue(model.locationInVenue):null;
+  };
+  if(await waitForCharging(()=>stored()===wanted))return;
+  // Utan läsbar datamodell: godta formulärets värde.
+  if(stored()===null&&cleanUiValue(ta.value)===wanted)return;
+  throw Error('Location in place kunde inte registreras i WME.');
+ }
+
+ function chargingNetworkMatch(items,value){
+  const wanted=norm(value);
+  if(!wanted)return null;
+  const exact=items.filter(item=>norm(item.id)===wanted||norm(item.text)===wanted);
+  if(exact.length)return exact[0];
+  // Annars endast en entydig träff, till exempel "Vattenfall" mot "Vattenfall InCharge".
+  const partial=items.filter(item=>{const n=norm(item.text||item.id);return n.length>=3&&(n.includes(wanted)||wanted.includes(n));});
+  return partial.length===1?partial[0]:null;
+ }
+ async function setChargingNetwork(value){
+  const venueId=chargingVenueId();
+  const ac=await chargingControlOrGeneralTab('network','Network');
+  const items=await chargingAutocompleteItems(ac);
+  const item=chargingNetworkMatch(items,value);
+  if(!item)throw Error('Nätverket "'+cleanUiValue(value)+'" finns inte entydigt i WME:s lista. Välj nätverket manuellt.');
+  const readNetwork=()=>chargingSdkApi()?.getNetwork?.({venueId});
+  if(norm(readNetwork())===norm(item.id))return;
+  ac.selectItem(item);
+  if(await waitForCharging(()=>norm(readNetwork())===norm(item.id)))return;
+  throw Error('Network kunde inte registreras i WME.');
+ }
+
+ const CHARGING_COST_CODES={gratis:'FREE',free:'FREE',kostnadsfri:'FREE',paid:'FEE',fee:'FEE',avgift:'FEE',
+  avgiftsbelagd:'FEE',betald:'FEE',betalning:'FEE',unspecified:'COST_TYPE_UNSPECIFIED',ospecificerad:'COST_TYPE_UNSPECIFIED',
+  costtypeunspecified:'COST_TYPE_UNSPECIFIED'};
+ async function setChargingCost(value){
+  const venueId=chargingVenueId();
+  const code=CHARGING_COST_CODES[norm(value)]||String(value??'').trim().toUpperCase();
+  if(!['FREE','FEE','COST_TYPE_UNSPECIFIED'].includes(code))throw Error('Okänd kostnad "'+cleanUiValue(value)+'". Ange Gratis eller Paid.');
+  const sel=await chargingControlOrGeneralTab('cost','Kostnad');
+  const option=sel.querySelector(`wz-option[value="${code}"]`);
+  if(!option)throw Error('WME:s kostnadsval saknar '+code+'. Välj manuellt.');
+  const read=()=>chargingSdkApi()?.getCostType?.({venueId})??sel.value;
+  if(read()===code)return;
+  option.click();
+  if(await waitForCharging(()=>read()===code))return;
+  throw Error('Kostnad kunde inte registreras i WME.');
+ }
+
+ // Betalsätt i AI-förslag och WME (svenska och engelska etiketter) till WME:s koder.
+ const CHARGING_PAYMENT_CODES={
+  app:'APP',
+  membershipcard:'MEMBERSHIP_CARD',medlemskort:'MEMBERSHIP_CARD',laddkort:'MEMBERSHIP_CARD',rfid:'MEMBERSHIP_CARD',rfidkort:'MEMBERSHIP_CARD',
+  onlinepayment:'ONLINE_PAYMENT',onlinebetalning:'ONLINE_PAYMENT',webbetalning:'ONLINE_PAYMENT',
+  credit:'CREDIT',creditcard:'CREDIT',kreditkort:'CREDIT',
+  debit:'DEBIT',debitcard:'DEBIT',betalkort:'DEBIT',
+  pluginautocharge:'PLUG_IN_AUTO_CHARGE',pluginautocharging:'PLUG_IN_AUTO_CHARGE',plugandcharge:'PLUG_IN_AUTO_CHARGE',
+  other:'OTHER',ovrigt:'OTHER',annat:'OTHER'
+ };
+ function chargingPaymentCode(label){
+  const n=norm(label);
+  if(CHARGING_PAYMENT_CODES[n])return CHARGING_PAYMENT_CODES[n];
+  const code=Object.keys(CHARGING_PAYMENT_LABELS).find(key=>norm(key)===n||norm(CHARGING_PAYMENT_LABELS[key])===n);
+  return code||null;
+ }
+ // Lägger till de betalsätt i förslaget som saknas i WME. Befintliga betalsätt tas inte bort.
+ async function addPaymentMethods(value){
+  const venueId=chargingVenueId();
+  const labels=String(value??'').split(/[,;\n]+/).map(cleanUiValue).filter(Boolean);
+  if(!labels.length)throw Error('Inget betalsätt att lägga in.');
+  const unknown=labels.filter(label=>!chargingPaymentCode(label));
+  if(unknown.length)throw Error('Okänt betalsätt: '+unknown.join(', ')+'.');
+  const wanted=[...new Set(labels.map(chargingPaymentCode))];
+  const have=()=>new Set(arr(chargingSdkApi()?.getPaymentMethods?.({venueId})).map(String));
+  if(wanted.every(code=>have().has(code)))return;
+  const ac=await chargingControlOrGeneralTab('paymentMethods','Betalningssätt');
+  for(const code of wanted){
+   if(have().has(code))continue;
+   const item=(await chargingAutocompleteItems(ac)).find(entry=>String(entry.id)===code);
+   if(!item)throw Error('WME erbjuder inte betalsättet '+(CHARGING_PAYMENT_LABELS[code]||code)+'. Välj manuellt.');
+   ac.selectItem(item);
+   if(!await waitForCharging(()=>have().has(code)))throw Error('Betalsättet '+(CHARGING_PAYMENT_LABELS[code]||code)+' kunde inte registreras i WME.');
+  }
  }
 
  async function setChargingAccessType(value){
@@ -7097,7 +7362,7 @@ async function addGoogleProvider(){
  function wmeGeneralTabVisible(){
   if(document.querySelector('.charging-station-network-control-autocomplete'))return true;
   const labels=['externalproviders','alternativanamn','alternatenames','alternativenames',
-   'entrepunkter','entrypoints','lasniva','locklevel','locationinvenue','network'];
+   'entrepunkter','entrypoints','lasniva','locklevel','locationinvenue','locationinplace','network'];
   // Texten kontrolleras före synligheten, som kräver getComputedStyle per element.
   return deepQueryAll('div,span,wz-label')
    .filter(el=>labels.includes(norm(cleanUiValue(el.textContent))))
@@ -7263,22 +7528,36 @@ async function addGoogleProvider(){
    });
 
   let hit=findHit();
+  let selectedViaItems=false;
 
-  // Om listan inte öppnas direkt, skriv söktext i just Plugs-autocomplete.
-  if(!hit){
-   const input=deepInputIn(ac);
+  // 0.18.35: öppnas inte listan, välj via kontrollens egen lista (getItems/selectItem), som
+  // för Network och Betalningssätt. Den tidigare reservvägen anropade funktioner som saknades.
+  if(!hit&&typeof ac.getItems==='function'&&typeof ac.selectItem==='function'){
+   let items=[];
+   try{items=await chargingAutocompleteItems(ac);}catch(_){items=[];}
+   const item=items.find(entry=>{
+    const n=norm(String(entry.text??'')+' '+String(entry.id??''));
+    return [...aliases].some(a=>n===a||n.includes(a)||a.includes(n));
+   });
+   if(item){checkForm();ac.selectItem(item);selectedViaItems=true;await sleep(220);}
+  }
+  // Sista reservväg: skriv söktext i just Plugs-autocomplete.
+  if(!hit&&!selectedViaItems){
+   const input=ac.shadowRoot?.querySelector('wz-text-input')||ac.querySelector?.('input');
    if(input){
     checkForm();
-    writeWmeInput(input,plug);
+    setCustomElementText(input,plug);
     await sleep(300);
     hit=findHit();
    }
   }
 
-  if(!hit)throw Error('Kontakttypen "'+plug+'" hittades inte i WME.');
-  checkForm();
-  hit.click();
-  await sleep(220);
+  if(!hit&&!selectedViaItems)throw Error('Kontakttypen "'+plug+'" hittades inte i WME.');
+  if(hit){
+   checkForm();
+   hit.click();
+   await sleep(220);
+  }
 
   // Verifiera att rätt chip faktiskt finns.
   const now=[...group.querySelectorAll('wz-image-chip')]
@@ -7939,6 +8218,7 @@ async function writeProposalToWme(key,options={}){
  const activeEdit=document.activeElement?.dataset?.wpiEditField&&content.contains(document.activeElement)
   ?{key:document.activeElement.dataset.wpiEditField,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:null;
  content.innerHTML=output;
+ bindChargingPositionButton(content);
  content.querySelector('[data-wpi-edit]')?.addEventListener('click',()=>{
   if(!current)return;
   wmeEdit={placeId:String(current.place.id),values:{}};
@@ -8478,7 +8758,9 @@ async function writeProposalToWme(key,options={}){
  // 0.18.28: samma laddfält som i WPI-panelen. Läge (Location in venue) och Laddare läses ur WME:s
  // äldre datamodell eller ur panelen när platsen har varit vald; annars grå ruta.
  // Skapad (0.18.29) är en upplysning och räknas inte när Dölj kompletta avgör om raden är klar.
- const MAP_CHARGING_COLUMNS=[['creator','Skapad'],['location','Läge'],['network','Nätverk'],['cost','Kostnad'],['payment','Betalsätt'],['access','Åtkomst'],['chargers','Laddare']];
+ // 0.18.36: Position (avstånd till adressens husnummer eller gata i WME) och Dubblett (annan
+ // laddstation inom 50 m). De räknas bara som ofullständiga när de är gula eller röda.
+ const MAP_CHARGING_COLUMNS=[['creator','Skapad'],['location','Läge'],['network','Nätverk'],['cost','Kostnad'],['payment','Betalsätt'],['access','Åtkomst'],['chargers','Laddare'],['position','Position'],['duplicate','Dubblett']];
  function mapChargingStatus(v){
   if(!venueIsChargingStation(v))return null;
   const id=String(v.id),data=chargingSdkData(id),model=chargingModelData(id);
@@ -8487,6 +8769,10 @@ async function writeProposalToWme(key,options={}){
   const notReadable='WPI kan inte läsa fältet här. Välj platsen i WME och öppna fliken med fältet.';
   const cell=(value,label,missing)=>has(value)?{state:'ok',title:label+': '+value}:{state:'bad',title:missing};
   const creator={origin:chargingOrigin(id)};
+  const positionResult=chargingPositionCached(id);
+  const position=positionResult?{state:positionResult.state,title:positionResult.text}:{state:'na',title:'Kontrollerar läget…'};
+  const duplicateStatus=chargingDuplicateStatus(id);
+  const duplicate={state:duplicateStatus.state,title:duplicateStatus.title};
   const location=model?.locationInVenue!==undefined?cell(model.locationInVenue,'Location in venue','Location in venue saknas')
    :cached.read?.locationInVenue?cell(cached.locationInVenue,'Location in venue','Location in venue saknas'):na(notReadable);
   const chargerRows=model?.chargers||(cachedChargers.length?cachedChargers:null);
@@ -8494,12 +8780,14 @@ async function writeProposalToWme(key,options={}){
    :na(notReadable);
   if(!data){
    const sdkNa=na('WPI kan inte läsa laddfälten här. Välj platsen i WME.');
-   return {creator,location,network:sdkNa,cost:sdkNa,payment:sdkNa,access:sdkNa,chargers};
+   return {creator,location,network:sdkNa,cost:sdkNa,payment:sdkNa,access:sdkNa,chargers,position,duplicate};
   }
   return {
    creator,
    location,
    chargers,
+   position,
+   duplicate,
    network:cell(data.network,'Network','Nätverk saknas'),
    cost:data.cost&&data.cost!==CHARGING_COST_LABELS.COST_TYPE_UNSPECIFIED?{state:'ok',title:'Kostnad: '+data.cost}:{state:'bad',title:'Kostnad saknas'},
    payment:cell(data.paymentMethods,'Betalsätt','Betalsätt saknas'),
@@ -8507,8 +8795,10 @@ async function writeProposalToWme(key,options={}){
   };
  }
  // Är något WME-fält inte grönt? Laddfälten räknas för laddstationer.
+ const MAP_CHARGING_INFO_COLUMNS=new Set(['position','duplicate']);
  const mapStatusIncomplete=status=>MAP_STATUS_COLUMNS.some(([key])=>status?.[key]?.state!=='ok')||
-  (!!status?.charging&&MAP_CHARGING_COLUMNS.some(([key])=>key!=='creator'&&status.charging[key]?.state!=='ok'));
+  (!!status?.charging&&MAP_CHARGING_COLUMNS.some(([key])=>key!=='creator'&&(MAP_CHARGING_INFO_COLUMNS.has(key)
+   ?['warn','bad'].includes(status.charging[key]?.state):status.charging[key]?.state!=='ok')));
 
  const MAP_STATUS_COLUMNS=[
   ['category','Kat.'],
@@ -8818,7 +9108,7 @@ async function writeProposalToWme(key,options={}){
   const updateLayout=()=>{
    for(const item of [filters,table,refreshButton,legend])item.style.display=mapStatusCollapsed?'none':'';
    if(!mapStatusCollapsed){filters.style.display='flex';legend.style.display='flex';}
-   ov.style.width=mapStatusCollapsed?'min(360px, calc(100vw - 12px))':'min(880px, calc(100vw - 12px))';
+   applyMapStatusSize(ov);
    toggle.textContent=mapStatusCollapsed?'+':'−';
    toggle.title=mapStatusCollapsed?'Fäll ut kartöversikten':'Fäll ihop kartöversikten';
    toggle.setAttribute('aria-label',toggle.title);
@@ -8832,8 +9122,445 @@ async function writeProposalToWme(key,options={}){
   };
 
   enableWindowDrag(ov,header,(left,top)=>positionMapStatus(ov,left,top),closeMapStatusCategoryPopup);
+  enableMapStatusResize(ov,ov.querySelector('#wpi-map-status-resize-e'),'e',updateLayout);
+  enableMapStatusResize(ov,ov.querySelector('#wpi-map-status-resize-s'),'s',updateLayout);
+  enableMapStatusResize(ov,ov.querySelector('#wpi-map-status-resize-se'),'se',updateLayout);
+  // Hovring över en rad markerar platsen på WME-kartan (0.18.32).
+  table.addEventListener('mouseover',event=>{
+   const row=event.target?.closest?.('[data-map-row]');
+   if(row)showMapHover(row.getAttribute('data-map-row'));else clearMapHover();
+  });
+  table.addEventListener('mouseleave',clearMapHover);
 
   updateLayout();
+ }
+
+ // 0.18.32–0.18.33: kartöversikten kan göras bredare med högerkanten, och lägre med nederkanten.
+ // Bredden stannar när alla kolumner syns, så att Plats-kolumnen inte breddas. Höjden kan bara
+ // minskas: annars sätter innehållet höjden som förut. När översikten blir lägre rullar listan
+ // så att den valda platsens rad syns, ner till en enda synlig rad. Dubbelklick ger standardstorleken.
+ const MAP_STATUS_SIZE_KEY='wpi-map-status-size-v1';
+ const loadMapStatusSize=()=>{
+  try{const value=GM_getValue(MAP_STATUS_SIZE_KEY,null);return value&&typeof value==='object'?value:{};}catch(_){return {};}
+ };
+ function applyMapStatusSize(ov){
+  const size=loadMapStatusSize(),handles=ov.querySelectorAll('[id^="wpi-map-status-resize-"]');
+  handles.forEach(handle=>{handle.style.display=mapStatusCollapsed?'none':'';});
+  if(mapStatusCollapsed){
+   Object.assign(ov.style,{width:'min(360px, calc(100vw - 12px))',height:'',maxHeight:'86vh'});
+   return;
+  }
+  const width=Number(size.width)>0?Math.round(size.width):880,height=Number(size.height)>0?Math.round(size.height):0;
+  ov.style.width=`min(${width}px, calc(100vw - 12px))`;
+  ov.style.height='';
+  ov.style.maxHeight=height?`min(${height}px, 86vh)`:'86vh';
+  capMapStatusWidth(ov);
+ }
+ // Bredden när alla kolumner syns: tabellens minsta bredd plus ram, marginal och rullningslist.
+ function mapStatusMaxWidth(ov){
+  const table=ov?.querySelector?.('#wpi-map-status-table');
+  const content=parseFloat(table?.firstElementChild?.style?.minWidth||'')||0;
+  if(!table||!content||!table.clientWidth||!ov.offsetWidth)return 0;
+  return Math.ceil(content+ov.offsetWidth-table.clientWidth);
+ }
+ function capMapStatusWidth(ov){
+  if(!ov||mapStatusCollapsed)return;
+  const max=mapStatusMaxWidth(ov);
+  if(max&&ov.offsetWidth>max+1)ov.style.width=max+'px';
+ }
+ // Höjden med en enda synlig rad: allt utom listan, plus rubrikraden och den valda raden.
+ function mapStatusMinHeight(ov){
+  const table=ov.querySelector('#wpi-map-status-table');
+  if(!table||!ov.offsetHeight)return 0;
+  const row=table.querySelector('[data-map-selected="1"]')||table.querySelector('[data-map-row]');
+  const head=table.firstElementChild?.matches?.('[data-map-row]')?0:(table.firstElementChild?.offsetHeight||0);
+  return Math.ceil(ov.offsetHeight-table.clientHeight+head+(row?.offsetHeight||0))+1;
+ }
+ function mapStatusNaturalHeight(ov){
+  const previous=ov.style.maxHeight;
+  ov.style.maxHeight='86vh';
+  const natural=ov.offsetHeight;
+  ov.style.maxHeight=previous;
+  return natural;
+ }
+ function enableMapStatusResize(ov,handle,mode,done){
+  if(!handle)return;
+  handle.ondblclick=()=>{
+   GM_setValue(MAP_STATUS_SIZE_KEY,{});
+   done();
+  };
+  handle.onpointerdown=event=>{
+   if(!event.isPrimary||event.button!==0||mapStatusCollapsed)return;
+   event.preventDefault();event.stopPropagation();
+   closeMapStatusCategoryPopup();
+   const rect=ov.getBoundingClientRect();
+   // Vänsterkanten står still medan bredden ändras.
+   positionMapStatus(ov,rect.left,rect.top);
+   const start={x:event.clientX,y:event.clientY,width:rect.width,height:rect.height,left:rect.left,top:rect.top};
+   try{handle.setPointerCapture(event.pointerId);}catch(_){}
+   const root=document.documentElement;
+   const maxWidth=mapStatusMaxWidth(ov)||Infinity;
+   const natural=mode==='e'?0:mapStatusNaturalHeight(ov);
+   const minHeight=mode==='e'?0:(mapStatusMinHeight(ov)||120);
+   let height=0;
+   const move=moveEvent=>{
+    if(mode!=='s'){
+     const width=Math.max(520,Math.min(start.width+moveEvent.clientX-start.x,root.clientWidth-start.left-4,maxWidth));
+     ov.style.width=Math.round(width)+'px';
+    }
+    if(mode!=='e'){
+     height=Math.round(Math.max(minHeight,Math.min(start.height+moveEvent.clientY-start.y,natural||Infinity)));
+     ov.style.maxHeight=height+'px';
+     highlightMapSelection(true);
+    }
+   };
+   const finish=()=>{
+    handle.removeEventListener('pointermove',move);
+    handle.removeEventListener('pointerup',finish);
+    handle.removeEventListener('pointercancel',finish);
+    const previous=loadMapStatusSize();
+    // Höjden sparas bara när översikten gjorts lägre än innehållet.
+    const savedHeight=mode==='e'?(previous.height||0):(height&&(!natural||height<natural-2)?height:0);
+    GM_setValue(MAP_STATUS_SIZE_KEY,{width:mode==='s'?(previous.width||0):Math.round(ov.offsetWidth||parseFloat(ov.style.width)||0),height:savedHeight});
+    done();
+   };
+   handle.addEventListener('pointermove',move);
+   handle.addEventListener('pointerup',finish);
+   handle.addEventListener('pointercancel',finish);
+  };
+ }
+
+
+ // 0.18.36: positions- och dubblettkontroll för laddstationer, enbart ur WME:s egna data.
+ // Referens för var stationen borde ligga är adressens husnummer i WME (SDK:ns HouseNumbers),
+ // annars närmaste punkt på adressens gata. Inga externa källor används. Gränserna bygger på
+ // WME:s övningsläge i Stockholm 20 dec 2026: stationer med husnummer låg 4–64 m från numret,
+ // och tre feed-stationer hade en redigerarskapad station 13–46 m bort.
+ const CHARGING_POS_OK_M=75,CHARGING_POS_FAR_M=250,CHARGING_DUP_M=50;
+ const CHARGING_HN_TTL_MS=5*60*1000;
+ const chargingHouseNumberCache=new Map();   // segmentId -> {at,list}
+ const chargingPositionCache=new Map();      // venueId -> {key,result}
+ const chargingPositionPending=new Set();
+ const chargingPositionFinished=new Set();
+ let chargingPositionTimer=null,chargingPositionQueue=Promise.resolve();
+
+ function geoDistanceMeters(a,b){
+  const rad=d=>d*Math.PI/180,R=6371008.8;
+  const dLat=rad(b[1]-a[1]),dLon=rad(b[0]-a[0]);
+  const h=Math.sin(dLat/2)**2+Math.cos(rad(a[1]))*Math.cos(rad(b[1]))*Math.sin(dLon/2)**2;
+  return 2*R*Math.asin(Math.min(1,Math.sqrt(h)));
+ }
+ // Närmaste punkt på en linje (lokal plan projektion, tillräckligt exakt på några kilometer).
+ function nearestPointOnLine(point,coords){
+  let best=null;
+  const kx=Math.cos(point[1]*Math.PI/180);
+  for(let i=1;i<arr(coords).length;i++){
+   const a=coords[i-1],b=coords[i];
+   const ax=(a[0]-point[0])*kx,ay=a[1]-point[1],bx=(b[0]-point[0])*kx,by=b[1]-point[1];
+   const dx=bx-ax,dy=by-ay,len=dx*dx+dy*dy;
+   const t=len?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/len)):0;
+   const q=[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+   const d=geoDistanceMeters(point,q);
+   if(!best||d<best.distance)best={distance:d,point:q};
+  }
+  return best;
+ }
+ function venuePoint(geometry){
+  if(geometry?.type==='Point')return geometry.coordinates;
+  const ring=geometry?.type==='Polygon'?arr(geometry.coordinates[0]):geometry?.type==='MultiPolygon'?arr(geometry.coordinates?.[0]?.[0]):[];
+  const pts=ring.slice(0,ring.length>1&&ring[0][0]===ring[ring.length-1][0]&&ring[0][1]===ring[ring.length-1][1]?-1:undefined);
+  if(!pts.length)return null;
+  return [pts.reduce((s,p)=>s+p[0],0)/pts.length,pts.reduce((s,p)=>s+p[1],0)/pts.length];
+ }
+ function chargingVenue(venueId){
+  try{return sdk.DataModel.Venues.getById({venueId:String(venueId)})||null;}catch(_){return null;}
+ }
+ function chargingAddressParts(venueId){
+  let a={};
+  try{a=sdk.DataModel.Venues.getAddress({venueId:String(venueId)})||{};}catch(_){a={};}
+  const v=chargingVenue(venueId)||{};
+  return {
+   street:cleanUiValue(firstName(a.streetName,a.street,a.address?.streetName,a.address?.street,v.streetName,v.address?.streetName,v.address?.street)),
+   houseNumber:cleanUiValue(firstName(a.houseNumber,a.house_number,a.address?.houseNumber,v.houseNumber,v.address?.houseNumber)),
+   city:cleanUiValue(firstName(a.cityName,a.city,a.address?.cityName,a.address?.city,a.locality,v.cityName,v.city,v.address?.cityName,v.address?.city))
+  };
+ }
+ // AI-förslagets adress, när granskningen föreslår en annan gata eller ett annat husnummer.
+ function chargingAiAddress(r){
+  const checks=arr(r?.ai?.checks);
+  const value=field=>{
+   const c=checks.find(item=>item.field===field);
+   return c&&['AVVIKER','SAKNAS I WME'].includes(c.status)?cleanUiValue(c.suggestedValue):'';
+  };
+  const street=value('Gatunamn'),houseNumber=value('Husnummer'),city=value('Ort');
+  if(!street&&!houseNumber)return null;
+  const wme=chargingAddressParts(r.place.id);
+  return {street:street||wme.street,houseNumber:houseNumber||wme.houseNumber,city:city||wme.city};
+ }
+ function chargingStreetSegments(address){
+  const wantedStreet=norm(address.street),wantedCity=norm(address.city);
+  if(!wantedStreet)return [];
+  let segments=[];
+  try{segments=arr(sdk.DataModel.Segments.getAll());}catch(_){return [];}
+  const streetCache=new Map();
+  const street=id=>{
+   if(!streetCache.has(id)){
+    let st=null,city='';
+    try{st=sdk.DataModel.Streets.getById({streetId:id});}catch(_){st=null;}
+    try{if(st?.cityId!=null)city=sdk.DataModel.Cities.getById({cityId:st.cityId})?.name||'';}catch(_){city='';}
+    streetCache.set(id,{name:norm(st?.name),city:norm(city)});
+   }
+   return streetCache.get(id);
+  };
+  return segments.filter(seg=>seg?.geometry?.type==='LineString'&&[seg.primaryStreetId,...arr(seg.alternateStreetIds)]
+   .some(id=>{if(id==null)return false;const st=street(id);return st.name===wantedStreet&&(!wantedCity||!st.city||st.city===wantedCity);}));
+ }
+ async function chargingHouseNumbers(segmentIds){
+  const now=Date.now();
+  const missing=segmentIds.filter(id=>{const c=chargingHouseNumberCache.get(id);return !c||now-c.at>CHARGING_HN_TTL_MS;});
+  for(let i=0;i<missing.length;i+=100){
+   const chunk=missing.slice(i,i+100);
+   const list=arr(await sdk.DataModel.HouseNumbers.fetchHouseNumbers({segmentIds:chunk}));
+   for(const id of chunk)chargingHouseNumberCache.set(id,{at:now,list:list.filter(h=>String(h.segmentId)===String(id))});
+  }
+  return segmentIds.flatMap(id=>chargingHouseNumberCache.get(id)?.list||[]);
+ }
+ function chargingPositionState(distance){
+  return distance<CHARGING_POS_OK_M?'ok':distance<=CHARGING_POS_FAR_M?'warn':'bad';
+ }
+ function addressLabel(address){
+  return [address.street+(address.houseNumber?' '+address.houseNumber:''),address.city].filter(Boolean).join(', ');
+ }
+ // Resultat: {state, distance, point, reference:{kind:'house'|'street',point}, address, text}
+ async function chargingPositionFor(venueId,address){
+  const venue=chargingVenue(venueId);
+  const point=venuePoint(venue?.geometry);
+  const label=addressLabel(address);
+  if(!point)return {state:'na',text:'WPI kan inte läsa stationens läge.'};
+  if(!address.street)return {state:'na',point,address,text:'Adressen saknar gata, så läget kan inte jämföras.'};
+  const segments=chargingStreetSegments(address);
+  if(!segments.length)return {state:'na',point,address,
+   text:`Gatan ${address.street} finns inte i den inlästa kartan. Zooma ut eller flytta kartan och kontrollera igen.`};
+  let house=null;
+  if(address.houseNumber){
+   try{
+    const numbers=await chargingHouseNumbers(segments.map(seg=>seg.id));
+    const wanted=norm(address.houseNumber);
+    const hits=numbers.filter(h=>norm(h.number)===wanted&&h.geometry?.type==='Point');
+    for(const h of hits){
+     const d=geoDistanceMeters(point,h.geometry.coordinates);
+     if(!house||d<house.distance)house={distance:d,point:h.geometry.coordinates};
+    }
+   }catch(error){wpiDiag('charging-position-hn-error',{message:String(error?.message||error).slice(0,120)});}
+  }
+  if(house){
+   const m=Math.round(house.distance);
+   const state=chargingPositionState(house.distance);
+   return {state,distance:house.distance,point,address,reference:{kind:'house',point:house.point},
+    text:state==='ok'?`Ligger ${m} m från ${label} (husnummer i WME).`:
+     `Ligger ${m} m från ${label} (husnummer i WME). Antingen ligger stationen fel eller så är adressen fel.`};
+  }
+  let street=null;
+  for(const seg of segments){
+   const near=nearestPointOnLine(point,seg.geometry.coordinates);
+   if(near&&(!street||near.distance<street.distance))street=near;
+  }
+  if(!street)return {state:'na',point,address,text:'WPI kunde inte mäta avståndet till gatan.'};
+  const m=Math.round(street.distance);
+  const state=chargingPositionState(street.distance);
+  const why=address.houseNumber?`husnummer ${address.houseNumber} finns inte i WME`:'adressen saknar husnummer';
+  return {state,distance:street.distance,point,address,reference:{kind:'street',point:street.point},
+   text:`Ligger ${m} m från ${address.street} (närmaste punkt på gatan, ${why}).`+(state==='ok'?'':' Kontrollera läget.')};
+ }
+ function chargingPositionKey(venueId,address){
+  const p=venuePoint(chargingVenue(venueId)?.geometry);
+  return JSON.stringify([p?p.map(x=>x.toFixed(6)):null,address.street,address.houseNumber,address.city]);
+ }
+ // Synkron läsning för SPK och panelen. Saknas ett aktuellt resultat beräknas det i bakgrunden,
+ // och tabellen eller panelen ritas om när det är klart.
+ function chargingPositionCached(venueId,address=chargingAddressParts(venueId),cacheId=String(venueId)){
+  const key=chargingPositionKey(venueId,address);
+  const hit=chargingPositionCache.get(cacheId);
+  if(hit&&hit.key===key)return hit.result;
+  if(!chargingPositionPending.has(cacheId)){
+   chargingPositionPending.add(cacheId);
+   // En beräkning i taget, så att SPK inte startar många husnummerhämtningar samtidigt.
+   chargingPositionQueue=chargingPositionQueue.then(()=>chargingPositionFor(venueId,address)).then(result=>{
+    chargingPositionCache.set(cacheId,{key,result});
+   }).catch(error=>{
+    chargingPositionCache.set(cacheId,{key,result:{state:'na',text:'Kontrollen misslyckades: '+String(error?.message||error).slice(0,100)}});
+   }).finally(()=>{
+    chargingPositionPending.delete(cacheId);
+    chargingPositionFinished.add(cacheId);
+    clearTimeout(chargingPositionTimer);
+    chargingPositionTimer=setTimeout(()=>{
+     const finished=[...chargingPositionFinished];chargingPositionFinished.clear();
+     try{scheduleMapStatusRefresh(50);}catch(_){}
+     // Panelen ritas bara om när resultatet gäller den valda stationen.
+     const selected=String(current?.place?.id||'');
+     try{if(selected&&finished.some(item=>item===selected||item===selected+'|ai'))paint();}catch(_){}
+    },150);
+   });
+  }
+  return null;
+ }
+
+ // Dubbletter: andra laddstationer inom 50 m i den inlästa kartan.
+ function chargingDuplicates(venueId){
+  const id=String(venueId);
+  const point=venuePoint(chargingVenue(id)?.geometry);
+  if(!point)return null;
+  let venues=[];
+  try{venues=arr(sdk.DataModel.Venues.getAll());}catch(_){return null;}
+  const own=chargingOrigin(id)?.kind;
+  return venues.filter(v=>String(v.id)!==id&&venueIsChargingStation(v)).map(v=>{
+   const p=venuePoint(v.geometry);
+   if(!p)return null;
+   const distance=geoDistanceMeters(point,p);
+   if(distance>CHARGING_DUP_M)return null;
+   const origin=chargingOrigin(String(v.id))?.kind;
+   let network='';
+   try{network=chargingSdkApi()?.getNetwork?.({venueId:String(v.id)})||'';}catch(_){network='';}
+   // Feed mot en station som inte är feed (redigerare, eller skapare som WME inte har läst in).
+   const likely=(own==='feed')!==(origin==='feed');
+   return {id:String(v.id),name:cleanUiValue(v.name)||'(namnlös)',distance,point:p,origin,network,likely};
+  }).filter(Boolean).sort((a,b)=>a.distance-b.distance);
+ }
+ function chargingDuplicateStatus(venueId){
+  const list=chargingDuplicates(venueId);
+  if(!list)return {state:'na',title:'WPI kan inte läsa stationens läge.',list:[]};
+  if(!list.length)return {state:'ok',title:'Ingen annan laddstation inom '+CHARGING_DUP_M+' m.',list};
+  const likely=list.some(item=>item.likely);
+  const lines=list.map(item=>`${item.name} – ${Math.round(item.distance)} m, ${chargingOriginLabel({kind:item.origin})}${item.network?', '+item.network:''}`);
+  return {state:likely?'bad':'warn',list,
+   title:(likely?'Trolig dubblett (en från Waze feed, en från redigerare):\n':'Möjlig dubblett:\n')+lines.join('\n')};
+ }
+
+ // Kartan: stationen, referenspunkten med streckad linje och eventuella dubbletter.
+ const CHARGING_POSITION_LAYER='wpi-charging-position';
+ let chargingPositionLayer=null,chargingPositionShown='';
+ function ensureChargingPositionLayer(){
+  if(chargingPositionLayer!==null)return chargingPositionLayer;
+  try{
+   sdk.Map.addLayer({layerName:CHARGING_POSITION_LAYER,styleRules:[
+    {predicate:p=>p.kind==='line',style:{strokeColor:'#1a73e8',strokeWidth:3,strokeOpacity:0.95,strokeDashstyle:'dash'}},
+    {predicate:p=>p.kind==='target',style:{pointRadius:9,graphicName:'circle',fillColor:'#1a73e8',fillOpacity:0.9,strokeColor:'#ffffff',strokeWidth:3}},
+    {predicate:p=>p.kind==='station',style:{pointRadius:16,graphicName:'circle',fillOpacity:0,strokeColor:'#ff6d00',strokeWidth:4}},
+    {predicate:p=>p.kind==='dup',style:{pointRadius:16,graphicName:'circle',fillColor:'#c9362b',fillOpacity:0.15,strokeColor:'#c9362b',strokeWidth:3}}
+   ]});
+   // WME:s husnummer- och platsmarkörer ligger kring z-index 6200 och täckte annars markeringarna.
+   try{sdk.Map.setLayerZIndex({layerName:CHARGING_POSITION_LAYER,zIndex:10000});}catch(_){}
+   chargingPositionLayer=true;
+  }catch(error){
+   chargingPositionLayer=false;
+   wpiDiag('charging-position-layer-error',{message:String(error?.message||error).slice(0,160)});
+  }
+  return chargingPositionLayer;
+ }
+ function clearChargingPositionMap(){
+  if(!chargingPositionShown)return;
+  chargingPositionShown='';
+  try{if(chargingPositionLayer)sdk.Map.removeAllFeaturesFromLayer({layerName:CHARGING_POSITION_LAYER});}catch(_){}
+ }
+ function showChargingPositionOnMap(venueId,result,duplicates){
+  const id=String(venueId);
+  if(chargingPositionShown===id){clearChargingPositionMap();return false;}
+  clearChargingPositionMap();
+  const point=result?.point||venuePoint(chargingVenue(id)?.geometry);
+  if(!point||!ensureChargingPositionLayer())return false;
+  const features=[{type:'Feature',id:'wpi-pos-station',geometry:{type:'Point',coordinates:point},properties:{kind:'station'}}];
+  const target=result?.reference?.point;
+  if(target){
+   features.push({type:'Feature',id:'wpi-pos-line',geometry:{type:'LineString',coordinates:[point,target]},properties:{kind:'line'}});
+   features.push({type:'Feature',id:'wpi-pos-target',geometry:{type:'Point',coordinates:target},properties:{kind:'target'}});
+  }
+  arr(duplicates).forEach((item,index)=>features.push({type:'Feature',id:'wpi-pos-dup-'+index,geometry:{type:'Point',coordinates:item.point},properties:{kind:'dup'}}));
+  try{
+   sdk.Map.addFeaturesToLayer({layerName:CHARGING_POSITION_LAYER,features});
+   chargingPositionShown=id;
+   const pts=features.map(f=>f.geometry.type==='Point'?f.geometry.coordinates:null).filter(Boolean);
+   const pad=0.0004;
+   const bbox=[Math.min(...pts.map(p=>p[0]))-pad,Math.min(...pts.map(p=>p[1]))-pad,Math.max(...pts.map(p=>p[0]))+pad,Math.max(...pts.map(p=>p[1]))+pad];
+   if(pts.length>1)sdk.Map.zoomToExtent({bbox});
+   wpiDiag('charging-position-map',{reference:result?.reference?.kind||'',duplicates:arr(duplicates).length,distance:Math.round(result?.distance||0)});
+   return true;
+  }catch(error){
+   wpiDiag('charging-position-map-error',{message:String(error?.message||error).slice(0,160)});
+   return false;
+  }
+ }
+
+ // Rad i WPI-panelen under "Skapad av".
+ function chargingPositionBlock(r){
+  const id=String(r.place.id);
+  const wmeAddress=chargingAddressParts(id);
+  const results=[{label:'WME-adressen',result:chargingPositionCached(id,wmeAddress,id)}];
+  const ai=chargingAiAddress(r);
+  if(ai&&addressLabel(ai)!==addressLabel(wmeAddress))
+   results.push({label:'AI-förslagets adress',result:chargingPositionCached(id,ai,id+'|ai'),ai:true});
+  const dup=chargingDuplicateStatus(id);
+  const line=({label,result})=>{
+   if(!result)return `<div>${mapStatusDot('na','Kontrollerar…')} <span style="color:#64717a">${esc(label)}: kontrollerar…</span></div>`;
+   return `<div style="display:flex;gap:6px;align-items:flex-start">${mapStatusDot(result.state,result.text)}<span><b>${esc(label)}:</b> ${esc(result.text)}</span></div>`;
+  };
+  const dupLine=`<div style="display:flex;gap:6px;align-items:flex-start">${mapStatusDot(dup.state,dup.title)}<span><b>Dubbletter:</b> ${esc(
+   dup.state==='ok'?dup.title:dup.state==='na'?dup.title:(dup.state==='bad'?'Trolig dubblett: ':'Möjlig dubblett: ')+
+    dup.list.map(item=>`${item.name} (${Math.round(item.distance)} m, ${chargingOriginLabel({kind:item.origin})})`).join('; '))}</span></div>`;
+  const shown=chargingPositionShown===id;
+  return `<div data-wpi-charging-position style="display:grid;gap:3px;padding:4px 5px;border-bottom:1px solid #c8d0d4;font-size:11px;line-height:1.3">
+   ${results.map(line).join('')}${dupLine}
+   <div><button type="button" data-wpi-charging-map title="Visa stationen, var adressen ligger och eventuella dubbletter på kartan">${shown?'Dölj på kartan':'Visa på kartan'}</button>
+   <small style="color:#64717a"> Blå punkt = adressen i WME, röd ring = annan laddstation inom ${CHARGING_DUP_M} m.</small></div>
+  </div>`;
+ }
+ function bindChargingPositionButton(content){
+  content.querySelector('[data-wpi-charging-map]')?.addEventListener('click',()=>{
+   if(!current?.place?.id)return;
+   const id=String(current.place.id);
+   const ai=chargingAiAddress(current);
+   const aiResult=ai?chargingPositionCache.get(id+'|ai')?.result:null;
+   const wmeResult=chargingPositionCache.get(id)?.result;
+   // Med ett AI-förslag som avviker visas AI-adressens punkt, annars WME-adressens.
+   const result=aiResult?.reference?aiResult:wmeResult;
+   showChargingPositionOnMap(id,result,chargingDuplicateStatus(id).list);
+   paint();
+  });
+ }
+
+ // 0.18.32: hovring över en rad i kartöversikten markerar platsen på WME-kartan med en orange
+ // ring eller kontur i ett eget kartlager. Kartan flyttas inte och platsen väljs inte.
+ const MAP_HOVER_LAYER='wpi-map-status-hover';
+ let mapHoverLayer=null,mapHoverId='';
+ function ensureMapHoverLayer(){
+  if(mapHoverLayer!==null)return mapHoverLayer;
+  try{
+   sdk.Map.addLayer({layerName:MAP_HOVER_LAYER,styleRules:[{style:{
+    strokeColor:'#ff6d00',strokeWidth:4,strokeOpacity:1,fillColor:'#ffb300',fillOpacity:0.28,pointRadius:17,graphicName:'circle'}}]});
+   mapHoverLayer=true;
+  }catch(error){
+   mapHoverLayer=false;
+   wpiDiag('map-hover-layer-error',{message:String(error?.message||error).slice(0,160)});
+  }
+  return mapHoverLayer;
+ }
+ function clearMapHover(){
+  if(!mapHoverId)return;
+  mapHoverId='';
+  try{if(mapHoverLayer)sdk.Map.removeAllFeaturesFromLayer({layerName:MAP_HOVER_LAYER});}catch(_){}
+ }
+ function showMapHover(id){
+  const venueId=String(id||'');
+  if(!venueId||venueId===mapHoverId)return;
+  clearMapHover();
+  let geometry=null;
+  try{geometry=sdk.DataModel.Venues.getById({venueId})?.geometry||null;}catch(_){geometry=null;}
+  if(!geometry||!ensureMapHoverLayer())return;
+  try{
+   sdk.Map.addFeatureToLayer({layerName:MAP_HOVER_LAYER,feature:{type:'Feature',id:'wpi-hover-'+venueId,geometry,properties:{venueId}}});
+   mapHoverId=venueId;
+  }catch(error){
+   wpiDiag('map-hover-error',{message:String(error?.message||error).slice(0,160)});
+  }
  }
 
  window.addEventListener('resize',()=>{
@@ -8877,6 +9604,8 @@ async function writeProposalToWme(key,options={}){
     #wpi-map-status-filters>button:disabled{color:#8a969c!important;background:#f3f5f6!important;border-color:#c3cbcf!important;cursor:default}
     #wpi-map-status-filters>button[data-running="1"]{border-color:#3d7cc9!important;color:#1d4f8f!important}
     #wpi-map-status-table [data-map-row-excluded="1"]>:not(:first-child){opacity:.42}
+    #wpi-map-status-table [data-map-row][data-map-selected="1"]{background:#fff3bf!important;box-shadow:inset 4px 0 0 #1a73e8}
+    #wpi-map-status-table [data-map-row][data-map-selected="1"] [data-map-status-venue]{color:#0b3f70!important;font-weight:700!important}
     #wpi-map-status-table input[type=checkbox]{margin:0;width:13px;height:13px;cursor:pointer}
    </style>
    <div style="background:#f3f5f6;border-bottom:1px solid #c9d0d4">
@@ -8919,7 +9648,11 @@ async function writeProposalToWme(key,options={}){
      <span style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px"><b>WME-fält:</b>${mapLegendItem('#239a55','ifyllt')}${mapLegendItem('#d49700','kontrollera')}${mapLegendItem('#c9362b','saknas/ogiltigt')}</span>
     </div>
    </div>
-   <div id="wpi-map-status-table" style="overflow:auto;min-height:0"></div>`;
+   <div id="wpi-map-status-table" style="overflow:auto;min-height:0;margin:0 6px 6px 0"></div>
+   <div id="wpi-map-status-resize-e" title="Dra för att ändra bredden. Dubbelklicka för standardstorlek." style="position:absolute;top:44px;right:0;width:7px;bottom:16px;cursor:ew-resize;z-index:5;touch-action:none"></div>
+   <div id="wpi-map-status-resize-s" title="Dra uppåt för att göra översikten lägre. Dubbelklicka för standardstorlek." style="position:absolute;left:0;right:16px;bottom:0;height:7px;cursor:ns-resize;z-index:5;touch-action:none"></div>
+   <div id="wpi-map-status-resize-se" title="Dra för att ändra storleken. Dubbelklicka för standardstorlek." style="position:absolute;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;z-index:6;touch-action:none;
+    background:linear-gradient(135deg,transparent 0 55%,#8d9aa1 55% 62%,transparent 62% 72%,#8d9aa1 72% 79%,transparent 79%)"></div>`;
 
   document.body.appendChild(ov);
   const modeSelect=ov.querySelector('#wpi-map-review-mode');
@@ -8956,6 +9689,7 @@ async function writeProposalToWme(key,options={}){
 
   ov.querySelector('#wpi-map-status-close').onclick=()=>{
    closeMapStatusCategoryPopup();
+   clearMapHover();
    ov.remove();
   };
   ov.querySelector('#wpi-map-status-refresh').onclick=()=>{
@@ -9437,12 +10171,14 @@ async function writeProposalToWme(key,options={}){
       <button type="button" data-map-gemini-status="${esc(String(v.id))}" style="justify-self:center;width:14px;height:14px;padding:0;border-radius:3px;border:1px solid #0002;box-sizing:border-box"></button>
       <span data-map-review-time="${esc(String(v.id))}" style="text-align:center;font-variant-numeric:tabular-nums" aria-label="Granskningstid"></span>
       ${MAP_STATUS_COLUMNS.map(([key])=>`<div style="padding:4px 2px;text-align:center;border-left:1px solid #edf0f2">${mapStatusDot(s[key].state,s[key].title)}</div>`).join('')}
-      ${chargingCols.map(([key])=>`<div data-map-charging="${esc(key)}" style="padding:4px 2px;text-align:center;border-left:1px solid #edf0f2;background:#f7fafc">${!s?.charging?.[key]?'':key==='creator'?chargingOriginPill(s.charging[key].origin,true):mapStatusDot(s.charging[key].state,s.charging[key].title)}</div>`).join('')}
+      ${chargingCols.map(([key])=>`<div data-map-charging="${esc(key)}" style="padding:4px 2px;text-align:center;border-left:1px solid #edf0f2">${!s?.charging?.[key]?'':key==='creator'?chargingOriginPill(s.charging[key].origin,true):mapStatusDot(s.charging[key].state,s.charging[key].title)}</div>`).join('')}
      </div>`;
    }
   }
 
   host.innerHTML=html;
+  highlightMapSelection(true);
+  capMapStatusWidth(ov);
   updateMapGptStatus();
   updateMapGeminiStatus();
   host.querySelectorAll('[data-map-batch-include]').forEach(box=>{
@@ -9530,6 +10266,26 @@ async function writeProposalToWme(key,options={}){
 
 
  const isVenueSelection=selection=>String(selection?.objectType??'').toLowerCase().includes('venue');
+ // 0.18.30: raden för platsen som är vald i WME, och visas i WPI, markeras i kartöversikten:
+ // gul bakgrund och en blå kant till vänster. Väljs en plats på kartan rullas listan så att
+ // raden syns, om den inte redan gör det.
+ function highlightMapSelection(scroll=false){
+  const table=document.getElementById('wpi-map-status-table');
+  if(!table)return;
+  let id='';
+  try{id=selectedVenueId();}catch(_){id='';}
+  let found=null;
+  for(const row of table.querySelectorAll('[data-map-row]')){
+   if(id&&row.getAttribute('data-map-row')===id){row.setAttribute('data-map-selected','1');found=row;}
+   else row.removeAttribute('data-map-selected');
+  }
+  if(!scroll||!found||!table.clientHeight)return;
+  const header=table.firstElementChild?.matches?.('[data-map-row]')?0:(table.firstElementChild?.offsetHeight||0);
+  const box=table.getBoundingClientRect(),row=found.getBoundingClientRect(),bottom=box.top+table.clientHeight;
+  if(row.top<box.top+header)table.scrollTop-=box.top+header-row.top;
+  else if(row.bottom>bottom)table.scrollTop+=row.bottom-bottom;
+ }
+
  function selectedVenueId(){
   const selection=sdk.Editing.getSelection();
   return isVenueSelection(selection)&&arr(selection.ids).length===1?String(selection.ids[0]):'';
@@ -11178,7 +11934,7 @@ async function writeProposalToWme(key,options={}){
     ...(active.purpose?{purpose:active.purpose}:{}),...wpiAnswerStats(verified)},active.token);
    note(target==='manual'?'Den inklistrade texten är tolkad. Förslagen visas i kolumnen Manuell.':
     answer.sourceFailure?'Gemini: '+answer.sourceFailure+' Kontrollera platsens källa innan du lägger in förslagen.':
-    answer.noSources?'Gemini: '+WPI_GEMINI_NO_SOURCES_MESSAGE:'Gemini-svaret importerades.');
+    answer.noSources?'Gemini: '+(answer.searchFailed?WPI_GEMINI_NO_SEARCH_MESSAGE:WPI_GEMINI_NO_SOURCES_MESSAGE):'Gemini-svaret importerades.');
    clearGeminiReview(active.token);
   }catch(e){
    if(stillActive()){
@@ -11217,7 +11973,7 @@ async function writeProposalToWme(key,options={}){
     active.tab=null;
     saveGeminiReview(active);
     refreshGeminiMap(active);
-    if(answer.noSources)mapGptMessage(active.placeName+' – '+WPI_GEMINI_NO_SOURCES_MESSAGE);
+    if(answer.noSources)mapGptMessage(active.placeName+' – '+(answer.searchFailed?WPI_GEMINI_NO_SEARCH_MESSAGE:WPI_GEMINI_NO_SOURCES_MESSAGE));
    }
    prepareGeminiAnswer(active,answer);
    if(selected&&!writingToWme&&!active.importing)void importGeminiAnswer(active,answer);
@@ -11437,6 +12193,11 @@ async function writeProposalToWme(key,options={}){
   }catch(error){wpiDiag('map-status-events-error',{message:String(error?.message||error)});}
  }catch(e){console.warn('[WPI] Kunde inte följa WME-sparningar',e);}
  sdk.Events.on({eventName:'wme-selection-changed',eventHandler:refresh});
+ sdk.Events.on({eventName:'wme-selection-changed',eventHandler:()=>setTimeout(()=>highlightMapSelection(true),0)});
+ // 0.18.36: positionsmarkeringen gäller den valda stationen och tas bort när valet byts.
+ sdk.Events.on({eventName:'wme-selection-changed',eventHandler:()=>{
+  if(chargingPositionShown&&String(current?.place?.id||'')!==chargingPositionShown)clearChargingPositionMap();
+ }});
  // Saknas providertexten läses den om efter ett klick i WME, till exempel på fliken Allmänt.
  document.addEventListener('click',event=>{
   try{
