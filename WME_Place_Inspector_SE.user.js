@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.38
+// @version      0.18.41
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -33,7 +33,7 @@
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.38';
+const WPI_DIAG_VERSION='0.18.41';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -96,7 +96,9 @@ const WPI_GEMINI_NO_SOURCES_MESSAGE='Gemini gav inga källor, inte heller i en n
 // 0.18.37: Gemini skriver själv att webbsökningen inte gick. Ett nytt försök hjälpte inte en enda
 // gång 20 dec 2026 (sju försök), så WPI importerar direkt och säger det.
 // 0.18.38: ett Gemini-svar utan källor godtas först 30 s efter frågan, ifall Gemini söker vidare.
-const GEMINI_WEAK_ANSWER_WAIT_MS=30000;
+// 0.18.39: Gemini ändrade aldrig ett svar i loggen 21 dec (nio jobb, en version var). Väntan är
+// 10 s och hoppas över när Gemini själv skriver att webbsökningen inte gick.
+const GEMINI_WEAK_ANSWER_WAIT_MS=10000;
 const WPI_GEMINI_NO_SEARCH_MESSAGE='Gemini kunde inte söka på webben och gav inga källor. Jämför med ChatGPT.';
 const geminiSaysSearchFailed=summary=>/webbs[öo]k\w*[^.]{0,60}(kunde\s+inte|inte\s+(genomf|utf|möjlig|tillgänglig|kunnat)|misslyck|ej\s+möjlig|systembegränsning)|(kunde\s+inte|kan\s+inte|inte\s+kunnat)\s+(söka|genomföra\s+(en\s+)?(webb)?sökning)/i.test(String(summary??''));
 const WPI_SOURCE_HINT_MESSAGE='Adressen i Officiell butikssida kan inte användas. Skriv till exempel https://exempel.se eller töm fältet.';
@@ -407,11 +409,18 @@ const expandCompactWpiAnswer=(data,wmeValues)=>{
   }
   if(!Array.isArray(row)||row.length!==2||typeof row[0]!=='string')
    throw Error('Ogiltigt format för '+section+'.');
-  const refs=resolveSources(row[1]);
+  let refs=resolveSources(row[1]);
+  // 0.18.40: verifierade öppettider utan egna käll-ID använder öppettidsradens källor. Gemini
+  // lämnade käll-ID tomt tre gånger 21 dec trots källor i svaret, och hela svaret förkastades.
+  if(row[0].trim()&&!refs.length&&field==='Öppettider'){
+   const check=checks.find(item=>item.field==='Öppettider');
+   if(check?.sources?.length)refs=check.sources;
+  }
   // Ett kategoriförslag, beskrivningsförslag eller en öppettidskommentar utan källa stryks
   // i stället för att hela svaret förkastas. Kategori och beskrivning kan läggas till
-  // manuellt, och en kommentar utan källa slängdes ändå i normaliseringen. Övriga
-  // avsnitt (till exempel verifierade öppettider) kräver fortfarande källa.
+  // manuellt, och en kommentar utan källa slängdes ändå i normaliseringen.
+  // 0.18.40: samma sak för verifierade öppettider som saknar källa även på öppettidsraden.
+  // De skrivs aldrig till WME utan källa, och det långa formatet strök dem redan.
   if(row[0].trim()&&!refs.length&&dropWithoutSource)return {[key]:'',sources:[]};
   if(row[0].trim()&&!refs.length)throw Error('Käll-ID saknas för '+section+'.');
   return {[key]:row[0],sources:refs};
@@ -427,9 +436,19 @@ const expandCompactWpiAnswer=(data,wmeValues)=>{
    check.explanation='Beskrivningsförslaget saknade källa och togs bort.';
   }
  }
+ const verifiedOpeningHours=expandSection(data.verifiedOpeningHours,'value','verifierade öppettider','Öppettider',true);
+ const openingHoursDropped=Array.isArray(data.verifiedOpeningHours)&&String(data.verifiedOpeningHours[0]||'').trim()&&!verifiedOpeningHours.value;
+ if(openingHoursDropped){
+  const check=checks.find(item=>item.field==='Öppettider');
+  if(check&&check.suggestedValue.trim()&&!check.sources.length&&check.status!=='ÖVERENSSTÄMMER'){
+   check.status='KAN INTE VERIFIERAS';
+   check.suggestedValue='';
+   check.explanation='Öppettiderna saknade källa och togs bort.';
+  }
+ }
  return {
   schemaVersion:'wpi-ai-0.5',placeId:data.placeId,placeName:data.placeName,summary:data.summary,checks,
-  verifiedOpeningHours:expandSection(data.verifiedOpeningHours,'value','verifierade öppettider','Öppettider'),
+  verifiedOpeningHours,
   categorySuggestion:expandSection(data.categorySuggestion,'text','kategoriförslaget',undefined,true),
   descriptionSuggestion,
   openingHoursNote:expandSection(data.openingHoursNote,'text','öppettidskommentaren',undefined,true)
@@ -965,6 +984,7 @@ if(location.hostname==='gemini.google.com'){
   let fallbackKey='',fallbackFound=null,fallbackRejected=null,fallbackCandidates=0;
   // Ingen arr() här: Gemini-delen körs innan den definieras längre ned i skriptet.
   const answerSourceCount=answer=>{try{const list=parseWpiJson(answer).value?.sources;return Array.isArray(list)?list.length:0;}catch(_){return 0;}};
+  const answerSummary=answer=>{try{return String(parseWpiJson(answer).value?.summary??'');}catch(_){return '';}};
   // Ett svar från Gemini, inte frågans mall: rätt plats-ID och minst en kontrollrad.
   const looksLikeOwnAnswer=slice=>{
    try{
@@ -1691,12 +1711,13 @@ if(location.hostname==='gemini.google.com'){
        // eftersom de gamla stopptecknen saknas på den nya sidan. Fliken stängdes och ett senare svar
        // med webbsökning gick förlorat (laddstationer 20 dec). Nu krävs att Gemini är klar, högst 20 s
        // väntan om stopptecknet hänger kvar, och ett svar utan källor får vänta tills 30 s efter frågan.
+       // 0.18.39: 10 s, och ingen väntan när Gemini skriver att sökningen inte gick.
        if(found.answer!==fallbackText){fallbackText=found.answer;fallbackRaw=found.raw;fallbackChangedAt=Date.now();fallbackVersions++;}
        const stable=Date.now()-fallbackChangedAt;
        const generating=responseGenerating()||newPageGenerating();
        if(generating)fallbackSawGenerating=true;
        const sinceSend=Date.now()-(reviewAcceptedAt||reviewSentAt||fallbackChangedAt);
-       const weak=!found.sources;
+       const weak=!found.sources&&!geminiSaysSearchFailed(answerSummary(found.answer));
        if(stable>=(generating?20000:3000)&&(!weak||sinceSend>=GEMINI_WEAK_ANSWER_WAIT_MS)){
         answer=found.answer;rawFinalAnswer=found.raw;answerPath||=location.pathname;
         wpiDiag('gemini-answer-fallback',{kind:found.kind,node:found.kind==='page'?'':nodePath(found.node),
@@ -3242,7 +3263,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.38', host=unsafeWindow;
+const VERSION='0.18.41', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).
@@ -3468,6 +3489,22 @@ function serviceProfilePromptRule(r){
  if(!always.length)return `Servicesprofil för ${who}: inga Services som alltid gäller.`;
  return `Servicesprofil för ${who}: normalt alltid ${always.join(', ')}.${profile.comment?` Notering: ${profile.comment}`:''} WPI lägger själv till dessa när de saknas i WME, så föreslå dem bara om en källa visar dem. Skriv i förklaringen till Services om något i källorna talar emot någon av dem, till exempel att verksamheten bara tar kontanter eller saknar toalett.`;
 }
+// 0.18.39: tak för laddstationens listor i frågan, oavsett var de kommer ifrån. En för bred
+// sökning i WME-panelen gjorde laddstationsfrågorna cirka 4 kB längre (logg 21 dec 2026).
+const CHARGING_PROMPT_LIST_MAX={allowedNetworks:120,allowedCosts:6,allowedPaymentMethods:12};
+function chargingPromptData(d){
+ if(!d||typeof d!=='object')return d;
+ const out={...d};
+ for(const [key,max] of Object.entries(CHARGING_PROMPT_LIST_MAX)){
+  if(!Array.isArray(d[key]))continue;
+  out[key]=[...new Set(d[key].map(value=>String(value??'').replace(/\s+/g,' ').trim()).filter(value=>value&&value.length<=60))].slice(0,max);
+ }
+ return out;
+}
+// Listornas längd i frågan, för loggen. Bara antal, aldrig värden.
+function chargingListCounts(d){
+ return {networks:arr(d?.allowedNetworks).length,costs:arr(d?.allowedCosts).length,payments:arr(d?.allowedPaymentMethods).length};
+}
 function aiPrompt(r,officialHint='',chargingStationData=null,compact=false,{legacyServices=false,manualCopy=false}={}){
  const v=r.place||{};
  const charging=!!chargingStationData;
@@ -3486,7 +3523,7 @@ function aiPrompt(r,officialHint='',chargingStationData=null,compact=false,{lega
   services:uniqueServiceLabels(v.services),
   officialPageHint:officialHint||''
  };
- if(charging)payload.chargingStation=chargingStationData;
+ if(charging)payload.chargingStation=chargingPromptData(chargingStationData);
 
  const coreRules=`Du granskar en svensk WME-plats med webbsökning. Granska bara den här platsen. Följ svarsformatet nedan.
 
@@ -3584,9 +3621,21 @@ ${schema}`;
 
 // mode: direct = sök och granska i samma fråga (som 0.17.9), followup = steg 2 efter en
 // läsbar faktasökning, single = faktatabell och JSON i samma svar (testläge).
+// 0.18.40: Gemini-frågan för laddstationer. Den gemensamma frågan gav exemplet "Webbsökning kunde
+// inte genomföras." för summary. Exemplet fanns bara i laddstationsfrågan, och bara där svarade
+// Gemini ofta med just den meningen och 17 OV utan att söka: 13 av 20 jobb 20–21 dec 2026, medan
+// ChatGPT hittade 4–9 källor för samma platser. Gemini får inte exemplet, och frågan börjar med en
+// kort sökuppgift. ChatGPT-frågan är oförändrad.
+const GEMINI_SEARCH_FAILED_EXAMPLE=', till exempel "Webbsökning kunde inte genomföras." när sökningen inte gick att använda.';
+function geminiChargingPrompt(prompt,r){
+ const name=aiAddressLabel(r?.place?.name)||'laddstationen';
+ const city=aiAddressLabel(r?.address?.cityName)||aiAddressLabel(r?.address?.city);
+ const lead=`Sök först på webben efter ${name}${city?' i '+city:''}: operatörens officiella stationssida, laddkartor och operatörens betalinformation. Bygg granskningen på sökresultaten och ange källornas exakta HTTPS-länkar.`;
+ return lead+'\n\n'+String(prompt).replace(GEMINI_SEARCH_FAILED_EXAMPLE,'.');
+}
 function geminiDirectPrompt(r,officialHint='',chargingStationData=null,{mode='direct',searchPlace={}}={}){
  // Laddstationer har fler specialfält och använder tills vidare den fullständiga frågan.
- if(chargingStationData)return aiPrompt(r,officialHint,chargingStationData,true);
+ if(chargingStationData)return geminiChargingPrompt(aiPrompt(r,officialHint,chargingStationData,true),r);
  const v=r.place||{};
  const payload={
   placeId:String(v.id),
@@ -5011,6 +5060,44 @@ function providerTextsFromData(v){
   return ac?.closest('.wz-multiselect')?.querySelector('.wz-multiselect-card')||
    chargingLegacyControl('.wz-multiselect-card');
  }
+ // 0.18.39: tillåtna värden läses bara från respektive WME-kontroll. Den tidigare etikettsökningen
+ // gick upp till fem nivåer från alla element vars text började med etiketten, och kunde då ta med
+ // listval från hela panelen. De sparades som inlärda betalsätt eller kostnader, och varje
+ // laddstationsfråga i bakgrunden blev cirka 4 kB längre (logg 21 dec 2026). Inget här öppnar en
+ // lista eller anropar WME:s funktioner.
+ const CHARGING_LIST_MAX={networks:120,costs:6,paymentMethods:12};
+ function chargingListValues(values,max){
+  return [...new Set(arr(values).map(value=>cleanUiValue(value)).filter(value=>value&&value.length<=60))].slice(0,max);
+ }
+ function chargingCostLabelOk(value){
+  return !!CHARGING_COST_CODES[norm(value)]||Object.values(CHARGING_COST_LABELS).some(label=>norm(label)===norm(value));
+ }
+ function chargingControlOptions(control,selector){
+  if(!control)return [];
+  const nodes=[...control.querySelectorAll(selector),...(control.shadowRoot?control.shadowRoot.querySelectorAll(selector):[])];
+  return nodes.map(node=>cleanUiValue(node.textContent)).filter(Boolean);
+ }
+ function chargingAllowedNetworksLive(){
+  try{return chargingListValues(chargingControlOptions(chargingUiControl('network'),'wz-menu-item,[role="option"],option'),CHARGING_LIST_MAX.networks);}
+  catch(_){return [];}
+ }
+ function chargingAllowedCostsLive(){
+  try{
+   const sel=chargingUiControl('cost');
+   if(!sel)return [];
+   const options=[...sel.querySelectorAll('wz-option')].filter(option=>CHARGING_COST_LABELS[option.getAttribute('value')||option.value]);
+   return chargingListValues(options.map(option=>option.textContent),CHARGING_LIST_MAX.costs);
+  }catch(_){return [];}
+ }
+ // Valda betalsätt (korten) och WME:s egna listval för betalsätt. Listvalen tas bara med om de
+ // motsvarar ett känt betalsätt.
+ function chargingAllowedPaymentsLive(){
+  try{
+   const chips=[...(chargingPaymentCard()?.querySelectorAll('wz-image-chip')||[])].map(chip=>chip.textContent);
+   const options=chargingControlOptions(chargingUiControl('paymentMethods'),'wz-menu-item,[role="option"]').filter(value=>chargingPaymentCode(value));
+   return chargingListValues([...chips,...options],CHARGING_LIST_MAX.paymentMethods);
+  }catch(_){return [];}
+ }
 
  function chargingFieldValue(key){
   try{
@@ -5253,30 +5340,6 @@ function providerTextsFromData(v){
   return rows.map(r=>`${r.count} × ${r.plug?`${r.plug} · `:''}${r.kw} kW`).join('\n');
  }
 
-
- function chargingAllowedValues(labelVariants){
-  const wanted=labelVariants.map(norm);
-  const roots=typeof allShadowRoots==='function'?allShadowRoots():[document];
-  const all=roots.flatMap(root=>[...root.querySelectorAll('*')]).filter(visibleElement);
-  const labels=all.filter(el=>{
-   const t=norm(cleanUiValue(el.textContent));
-   return t && wanted.some(w=>t===w||t.startsWith(w));
-  });
-
-  const out=[];
-  for(const label of labels){
-   let box=label.parentElement;
-   for(let d=0;box&&d<5;d++,box=box.parentElement){
-    for(const el of [...box.querySelectorAll('option,wz-menu-item,[role="option"]')]){
-     const s=cleanUiValue(el.textContent);
-     if(s && s.length<100 && !out.includes(s))out.push(s);
-    }
-    if(out.length)break;
-   }
-  }
-  return out;
- }
-
  // 0.18.26: WME:s SDK har läsfunktioner för laddstationer: Network, Kostnad, Betalsätt och
  // Access type. De fungerar för alla inlästa platser, även när platsen inte är vald. Location in
  // venue och laddarna finns inte i SDK och läses fortfarande från WME-panelen.
@@ -5290,9 +5353,32 @@ function providerTextsFromData(v){
  const CHARGING_PAYMENT_LABELS={APP:'App',MEMBERSHIP_CARD:'Membership card',ONLINE_PAYMENT:'Online payment',OTHER:'Övrigt',
   CREDIT:'Credit',DEBIT:'Debit',PLUG_IN_AUTO_CHARGE:'Plug-in auto charge'};
  const CHARGING_KNOWN_PAYMENTS=['Online payment','App','Membership card','Övrigt'];
+ // 0.18.39: inlärda listor rensas när de läses. Bara kända betalsätt och kostnader behålls.
+ // Den rensade versionen sparas, och loggen visar en gång hur många värden som togs bort.
+ let chargingUiCleanLogged=false;
+ function cleanChargingUiStore(value){
+  const payments=arr(value.paymentMethods),costs=arr(value.costs);
+  const cleanPayments=chargingListValues(payments.filter(item=>chargingPaymentCode(item)),CHARGING_LIST_MAX.paymentMethods);
+  const cleanCosts=chargingListValues(costs.filter(chargingCostLabelOk),CHARGING_LIST_MAX.costs);
+  const samePayments=!('paymentMethods' in value)||JSON.stringify(cleanPayments)===JSON.stringify(payments);
+  const sameCosts=!('costs' in value)||JSON.stringify(cleanCosts)===JSON.stringify(costs);
+  if(samePayments&&sameCosts)return value;
+  const next={...value};
+  if(!samePayments){if(cleanPayments.length)next.paymentMethods=cleanPayments;else delete next.paymentMethods;}
+  if(!sameCosts){if(cleanCosts.length)next.costs=cleanCosts;else delete next.costs;}
+  if(!chargingUiCleanLogged){
+   chargingUiCleanLogged=true;
+   wpiDiag('charging-ui-cleaned',{paymentsBefore:payments.length,paymentsAfter:cleanPayments.length,
+    costsBefore:costs.length,costsAfter:cleanCosts.length,charsBefore:JSON.stringify(value).length,charsAfter:JSON.stringify(next).length});
+  }
+  return next;
+ }
  const chargingUiStore=()=>{
   const value=GM_getValue(CHARGING_UI_KEY,null);
-  return value&&typeof value==='object'?value:{};
+  if(!value||typeof value!=='object')return {};
+  const clean=cleanChargingUiStore(value);
+  if(clean!==value)GM_setValue(CHARGING_UI_KEY,clean);
+  return clean;
  };
  const learnChargingUi=change=>{
   const before=chargingUiStore(),next={...before,...change,
@@ -5487,42 +5573,18 @@ function providerTextsFromData(v){
   if(sdkData?.paymentCodes?.length===1&&chips.length===1&&!CHARGING_PAYMENT_LABELS[sdkData.paymentCodes[0]])
    learnChargingUi({paymentLabels:{[sdkData.paymentCodes[0]]:chips[0]}});
 
-  const liveNetworks=chargingAllowedValues(['Network','Nät','Nätverk','Operatör']);
-  merged.allowedNetworks=[...new Set([
+  const liveNetworks=chargingAllowedNetworksLive();
+  merged.allowedNetworks=chargingListValues([
    ...liveNetworks,
    ...(prev.allowedNetworks||[]),
    ...(has(merged.network)?[merged.network]:[])
-  ].filter(Boolean))];
+  ],CHARGING_LIST_MAX.networks);
 
-  merged.allowedCosts=(()=>{
-   try{
-    const roots=typeof allShadowRoots==='function'?allShadowRoots():[document];
-    const sel=roots.map(root=>root.querySelector('wz-select[label="Kostnad"]')).find(Boolean);
-    const vals=sel
-     ?[...sel.querySelectorAll('wz-option')].map(o=>cleanUiValue(o.textContent)).filter(Boolean)
-     :chargingAllowedValues(['Cost','Kostnad','Pris']);
-    return vals.length?vals:(prev.allowedCosts||[]);
-   }catch(_){
-    const vals=chargingAllowedValues(['Cost','Kostnad','Pris']);
-    return vals.length?vals:(prev.allowedCosts||[]);
-   }
-  })();
+  const liveCosts=chargingAllowedCostsLive();
+  merged.allowedCosts=liveCosts.length?liveCosts:chargingListValues(arr(prev.allowedCosts).filter(chargingCostLabelOk),CHARGING_LIST_MAX.costs);
+  if(!merged.allowedCosts.length)merged.allowedCosts=Object.values(CHARGING_COST_LABELS);
 
-  merged.allowedPaymentMethods=(()=>{
-   try{
-    const roots=typeof allShadowRoots==='function'?allShadowRoots():[document];
-    const card=roots.map(root=>root.querySelector('.wz-multiselect-card')).find(Boolean);
-    const currentVals=card
-     ?[...card.querySelectorAll('wz-image-chip')].map(o=>cleanUiValue(o.textContent)).filter(Boolean)
-     :[];
-    const discovered=chargingAllowedValues(['Payment methods','Betalsätt','Betalningssätt']);
-    const knownWmePaymentMethods=['Online payment','App','Membership card','Övrigt'];
-    const vals=[...new Set([...currentVals,...discovered,...knownWmePaymentMethods])];
-    return vals.length?vals:(prev.allowedPaymentMethods||knownWmePaymentMethods);
-   }catch(_){
-    return prev.allowedPaymentMethods?.length?prev.allowedPaymentMethods:['Online payment','App','Membership card','Övrigt'];
-   }
-  })();
+  merged.allowedPaymentMethods=chargingListValues([...chargingAllowedPaymentsLive(),...CHARGING_KNOWN_PAYMENTS],CHARGING_LIST_MAX.paymentMethods);
 
   if(placeId){
    chargingDataCache.set(placeId,{
@@ -5539,9 +5601,10 @@ function providerTextsFromData(v){
   }
   // Panelens listor används när en laddstation granskas i bakgrunden.
   const learned={};
-  if(arr(merged.allowedCosts).length&&chargingFieldPresent('cost'))learned.costs=merged.allowedCosts;
-  const extraPayments=arr(merged.allowedPaymentMethods).filter(value=>!CHARGING_KNOWN_PAYMENTS.includes(value));
-  if(extraPayments.length)learned.paymentMethods=[...new Set([...arr(chargingUiStore().paymentMethods),...extraPayments])];
+  const learnedCosts=liveCosts.filter(chargingCostLabelOk);
+  if(learnedCosts.length)learned.costs=learnedCosts;
+  const extraPayments=arr(merged.allowedPaymentMethods).filter(value=>!CHARGING_KNOWN_PAYMENTS.includes(value)&&chargingPaymentCode(value));
+  if(extraPayments.length)learned.paymentMethods=chargingListValues([...arr(chargingUiStore().paymentMethods),...extraPayments],CHARGING_LIST_MAX.paymentMethods);
   if(Object.keys(learned).length)learnChargingUi(learned);
 
   return merged;
@@ -11091,7 +11154,7 @@ async function writeProposalToWme(key,options={}){
    watchChatgptJob(review);
    // Plats-ID och WME-namn gör att loggen kan kopplas till rätt plats vid analys.
    wpiDiag('request-created',{placeId,place:review.placeName.slice(0,80),googlePlace:aiContext.googlePlaceState||'',promptChars:prompt.length,foreground:false,reuse,
-    ...(pastedText?{purpose}:{})},token);
+    ...(chargingData?{chargingLists:chargingListCounts(chargingData)}:{}),...(pastedText?{purpose}:{})},token);
    GM_setValue(wpiChatgptJobKey(lane.id),{token,prompt,placeId,conversationMarker,createdAt,temporary,
     conversationPath,workerOwner:review.workerOwner});
    // Frågan är sparad, men fliken öppnas först när inget Gemini-jobb arbetar.
@@ -11402,7 +11465,8 @@ async function writeProposalToWme(key,options={}){
    startReviewTimer(legacy?'Gemini äldre fråga':pastedText?'Gemini tolkar text':'Gemini',token,startedAt);
    const transport=legacy?'gemini-web-streamgenerate':'gemini-web-chat';
    wpiDiag('gemini-request-created',{placeId,place:String(aiContext.place.name||placeId).slice(0,80),googlePlace:aiContext.googlePlaceState||'',
-    sourceSearch:!!sourcePrompt,sourceHint:!!hint,legacy,transport,flow,...(pastedText?{purpose,chars:pastedText.length}:{})},token);
+    sourceSearch:!!sourcePrompt,sourceHint:!!hint,legacy,transport,flow,
+    ...(chargingData?{chargingLists:chargingListCounts(chargingData)}:{}),...(pastedText?{purpose,chars:pastedText.length}:{})},token);
    let sourceEvidence;
    if(hint&&!legacy){
     const sourceUrl=new URL(hint);

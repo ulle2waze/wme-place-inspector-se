@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.38 · uppdaterad 2026-12-21 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.41 · uppdaterad 2026-12-21 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.38 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.41 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -51,7 +51,7 @@ Panelen visas i WME när skriptet är installerat. Dra i rubriken för att flytt
 
 Under rubriken visar panelen den markerade platsen och, efter en granskning, jämförelsetabellen. Listan **Granskade platser** innehåller de platser du har granskat med GPT eller Gemini, eller importerat manuellt, sedan du laddade WME. Den visas när det finns en annan granskad plats än den som är markerad. Välj en plats i listan för att gå tillbaka till den och dess svar.
 
-**Laddstationer.** För en laddstation har tabellen också raderna Location in venue (i WME heter fältet numera *Location in place*), Network, Kostnad, Betalsätt, Access type och Laddare. Överst står **Skapad av** med namn och datum, och en märkning: **Waze feed** (lila), **Redigerare** (grå) eller **Okänd**. Laddstationer som Waze feed har skapat får laddarnas data och beläggning från flödet. Feed-kontot heter *evcs feed 1* och känns igen även när WME inte har läst in namnet. Håll musen över märkningen för mer information. Laddarna läser WPI när du har öppnat fliken med laddarna i WME.
+**Laddstationer.** För en laddstation har tabellen också raderna Location in venue (i WME heter fältet numera *Location in place*), Network, Kostnad, Betalsätt, Access type och Laddare. Överst står **Skapad av** med namn och datum, och en märkning: **Waze feed** (lila), **Redigerare** (grå) eller **Okänd**. Laddstationer som Waze feed har skapat får laddarnas data och beläggning från flödet. Feed-kontot heter *evcs feed 1* och känns igen även när WME inte har läst in namnet. Håll musen över märkningen för mer information. Laddarna läser WPI när du har öppnat fliken med laddarna i WME. Gemini får en fråga för laddstationer som börjar med att söka efter stationen på namn och ort, eftersom Gemini annars ofta svarade utan att söka.
 
 Under Skapad av finns två kontroller som bara använder WME:s egna data:
 
@@ -85,8 +85,9 @@ Några saker att tänka på:
 - **Tillfällig chatt är alltid på.** WPI skickar aldrig en fråga om tillfällig chatt inte går att bekräfta. Då stoppar granskningen i stället.
 - **Google-länken hjälper.** Har platsen en service provider med länk till Google skickar WPI med den. Den innehåller ofta adressen även när adressen saknas i WME.
 - **Officiell butikssida.** Klistra in platsens egen webbsida under **Granska med AI → Officiell butikssida** om Gemini har svårt att hitta rätt källa. WPI hämtar då sidan och skickar med den till Gemini. Adressen kan skrivas med eller utan https://.
-- **WPI väntar tills Gemini är klar.** Gemini visar ibland först ett snabbt utkast och söker sedan vidare. WPI tar svaret först när Gemini har slutat arbeta, och finns flera svar på sidan tas det med flest källor. Ett svar utan källor godtas först 30 sekunder efter frågan, ifall Gemini söker vidare.
+- **WPI väntar tills Gemini är klar.** WPI tar svaret först när Gemini har slutat arbeta, och finns flera svar på sidan tas det med flest källor. Ett svar utan källor godtas tidigast 10 sekunder efter frågan, och direkt om Gemini skriver att sökningen inte gick.
 - **Svar utan källor.** Svarar Gemini utan källor har den oftast inte sökt på webben. WPI ställer då frågan en gång till i en ny tillfällig chatt, sist i Gemini-kön. Under väntan är Gemini-rutan blå. Ger även andra försöket inga källor visas en röd varning. Skriver Gemini själv att webbsökningen inte gick, till exempel *Webbsökning kunde inte genomföras*, görs inget nytt försök. Svaret visas direkt med beskedet att Gemini inte kunde söka.
+- **Öppettider utan källa.** Anger AI:n öppettider utan egen källa används källan på öppettidsraden. Finns ingen källa alls tas öppettiderna bort och raden visar *Kan inte verifieras*. Resten av svaret används som vanligt. Tidigare förkastades hela svaret.
 - **ChatGPT-flikarna återanvänds.** De ligger kvar mellan granskningar. Stäng dem med **Avsluta GPT-sessioner** under Diagnostik när du är klar för dagen.
 
 ## Kartöversikten och startkön
