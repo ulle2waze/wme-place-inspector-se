@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.41
+// @version      0.18.43
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -27,13 +27,15 @@
 // @connect      nominatim.openstreetmap.org
 // @connect      raw.githubusercontent.com
 // @connect      workers.dev
+// @connect      script.google.com
+// @connect      script.googleusercontent.com
 // @connect      *
 // ==/UserScript==
 (() => {
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.41';
+const WPI_DIAG_VERSION='0.18.43';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -3263,7 +3265,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.41', host=unsafeWindow;
+const VERSION='0.18.43', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).
@@ -6440,9 +6442,10 @@ function currentFieldValue(r,key){
     <b>Skapad av</b> <span style="overflow-wrap:anywhere">${esc(origin.createdBy||(origin.createdId?'användar-id '+origin.createdId:'okänd'))}${origin.createdOn?` · ${esc(origin.createdOn)}`:''}</span>
     ${chargingOriginPill(origin)}</div>`:'';
   const positionBlock=isChargingStation(r)&&r.place?.id?chargingPositionBlock(r):'';
+  const reportBlock=isChargingStation(r)&&r.place?.id?chargerReportBlock(r):'';
 
   return `<div style="border-top:1px solid #c8d0d4;margin-top:7px;padding-top:2px">
-    ${originLine}${positionBlock}${header}${rows}
+    ${originLine}${positionBlock}${reportBlock}${header}${rows}
     <div style="display:grid;grid-template-columns:${cols};gap:0;padding-top:5px">
      <div></div>
      <div class="wpi-ai-column">${editing
@@ -8280,8 +8283,11 @@ async function writeProposalToWme(key,options={}){
  // Fältet du skriver i behåller fokus och markering när panelen ritas om (0.18.4).
  const activeEdit=document.activeElement?.dataset?.wpiEditField&&content.contains(document.activeElement)
   ?{key:document.activeElement.dataset.wpiEditField,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:null;
+ const activeReport=document.activeElement?.dataset?.wpiReportField&&content.contains(document.activeElement)
+  ?{key:document.activeElement.dataset.wpiReportField,start:document.activeElement.selectionStart,end:document.activeElement.selectionEnd}:null;
  content.innerHTML=output;
  bindChargingPositionButton(content);
+ bindChargerReport(content,activeReport);
  content.querySelector('[data-wpi-edit]')?.addEventListener('click',()=>{
   if(!current)return;
   wmeEdit={placeId:String(current.place.id),values:{}};
@@ -9588,6 +9594,218 @@ async function writeProposalToWme(key,options={}){
    showChargingPositionOnMap(id,result,chargingDuplicateStatus(id).list);
    paint();
   });
+ }
+
+
+ // 0.18.42: rapport om fel laddare. Laddarnas antal, typ och effekt går ofta inte att ändra i WME
+ // (importerade från Waze feed). Rapporten blir en rad i Google-arket WPI – Laddarrapporter, via en
+ // Apps Script-webbapp som bara kan lägga till rader. Utan adress kan raden bara kopieras.
+ // 0.18.43: webbappen är distribuerad (Kör som ägaren, åtkomst Alla). Adressen är inte arkets länk.
+ const WPI_CHARGER_REPORT_URL='https://script.google.com/macros/s/AKfycbzMfd3QEWANGcpku2bP6FzyM8G9YKwy1txyhMXmGniv-tWRfX3nMttbET40qYy5v5JXWw/exec';
+ const CHARGER_PLUG_TYPES=['CCS2','CHAdeMO','Typ 2 - Mennekes','Typ 1 - J1772','Tesla','Schuko'];
+ let chargerReport=null;
+ function chargerRowsFromText(text){
+  return String(text??'').split(/\n|,(?=\s*\d+\s*×)/).map(line=>line.trim()).filter(Boolean).map(line=>{
+   let m=line.match(/^(\d+)\s*×\s*(.+?)\s*·\s*(\d+(?:[.,]\d+)?)\s*kW$/i);
+   if(m)return {count:Number(m[1]),plug:m[2].trim(),kw:String(m[3]).replace(',','.')};
+   m=line.match(/^(\d+)\s*×\s*(\d+(?:[.,]\d+)?)\s*kW$/i);
+   if(m)return {count:Number(m[1]),plug:'',kw:String(m[2]).replace(',','.')};
+   return null;
+  }).filter(Boolean);
+ }
+ const chargerReportRowText=row=>`${row.count} × ${row.plug?row.plug+' · ':''}${row.kw} kW`;
+ const chargerReportRowsText=rows=>arr(rows).map(chargerReportRowText).join(', ');
+ function chargerReportWmeRows(){
+  try{return arr(currentChargingData()?.chargers).map(row=>({count:Number(row.count)||1,plug:String(row.plug||''),kw:String(row.kw||'')}));}
+  catch(_){return [];}
+ }
+ // AI-källor att fylla i från: förslaget på Laddare, annars kontrollradens källor.
+ function chargerReportOptions(r){
+  const out=[];
+  for(const key of ['chatgpt','gemini','gateway','manual']){
+   if(!r?.aiResults?.[key])continue;
+   const view=aiView(r,key);
+   const proposal=reviewProposalFor(view,'chargers');
+   const check=view.ai?.checks?.find(c=>fieldKey(c.field)==='chargers');
+   const rows=proposal?chargerRowsFromText(proposal.text):[];
+   const links=[...new Set(arr(proposal?.sources?.length?proposal.sources:check?.sources).map(source=>String(source?.url||'')).filter(url=>/^https:\/\//i.test(url)))].slice(0,5);
+   if(rows.length)out.push({key,label:aiSourceLabel(key),rows,links});
+  }
+  return out;
+ }
+ function chargerReportFill(state,option){
+  state.from=option?option.key:'wme';
+  state.rows=option?option.rows.map(row=>({...row})):chargerReportWmeRows();
+  if(!state.rows.length)state.rows=[{count:1,plug:'CCS2',kw:''}];
+  state.links=option?option.links.join('\n'):'';
+  state.error='';
+ }
+ function chargerReportOpen(r){
+  const state={placeId:String(r.place.id),rows:[],from:'wme',links:'',note:'',error:'',status:'',sending:false,sent:false};
+  const options=chargerReportOptions(r);
+  chargerReportFill(state,options[0]||null);
+  chargerReport=state;
+  wpiDiag('charger-report-opened',{options:options.length,from:state.from,rows:state.rows.length});
+ }
+ function wmeReporterName(){
+  const tries=[
+   ()=>sdk.State.getUserInfo()?.userName,
+   ()=>host.W?.loginManager?.user?.getUsername?.(),
+   ()=>host.W?.loginManager?.user?.userName,
+   ()=>host.W?.loginManager?.user?.attributes?.userName
+  ];
+  for(const t of tries){try{const v=String(t()||'').trim();if(v)return v;}catch(_){}}
+  return '';
+ }
+ function chargerReportLinks(state){
+  return String(state.links||'').split(/\s+/).map(s=>s.trim()).filter(Boolean);
+ }
+ function chargerReportProblem(state){
+  if(!state.rows.length)return 'Lägg till minst en rad i rättelsen.';
+  for(const row of state.rows){
+   if(!(Number.isInteger(Number(row.count))&&Number(row.count)>0))return 'Antal ska vara ett heltal större än 0 på varje rad.';
+   if(!String(row.plug||'').trim())return 'Ange kontakttyp på varje rad.';
+   if(!(Number(row.kw)>0))return 'Ange effekt i kW på varje rad.';
+  }
+  const links=chargerReportLinks(state);
+  if(links.length>5)return 'Högst fem källor.';
+  if(links.some(url=>!/^https:\/\/\S{4,300}$/i.test(url)))return 'Källan ska vara en https-länk, en per rad.';
+  if(!links.length&&!String(state.note||'').trim())return 'Ange en källa eller förklara i kommentaren, till exempel sett på plats.';
+  if(String(state.note||'').length>500)return 'Kommentaren får vara högst 500 tecken.';
+  if(!wmeReporterName())return 'Hittade inte ditt WME-namn. Ladda om WME och försök igen.';
+  return '';
+ }
+ function chargerReportPayload(r,state){
+  const id=String(r.place.id);
+  let address='',network='',origin='';
+  try{address=addressLabel(chargingAddressParts(id));}catch(_){}
+  try{network=String(currentChargingData()?.network||'');}catch(_){}
+  try{origin=chargingOriginLabel(chargingOrigin(id));}catch(_){}
+  let env='row';
+  try{env=new URLSearchParams(location.search).get('env')||'row';}catch(_){}
+  return {v:1,reporter:wmeReporterName(),placeId:id,placeName:String(r.place.name||''),env,address,network,origin,
+   wmeChargers:chargerReportRowsText(chargerReportWmeRows()),
+   correction:chargerReportRowsText(state.rows.map(row=>({count:Number(row.count),plug:String(row.plug).trim(),kw:String(Number(row.kw))}))),
+   sources:chargerReportLinks(state),comment:String(state.note||'').trim(),wpi:VERSION};
+ }
+ function chargerReportTsv(payload){
+  const now=new Date(),pad=n=>String(n).padStart(2,'0');
+  const time=`${now.getFullYear()}-${pad(now.getMonth()+1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const link=`https://www.waze.com/editor?env=${payload.env}&venues=${payload.placeId}`;
+  return [time,payload.reporter,payload.placeName,payload.placeId,link,payload.address,payload.network,payload.origin,
+   payload.wmeChargers,payload.correction,payload.sources.join(' '),payload.comment,'Ny']
+   .map(value=>String(value??'').replace(/[\t\r\n]+/g,' ')).join('\t');
+ }
+ async function sendChargerReport(r){
+  const state=chargerReport;
+  if(!state||state.sending)return;
+  const problem=chargerReportProblem(state);
+  if(problem){state.error=problem;paint();return;}
+  const payload=chargerReportPayload(r,state);
+  state.sending=true;state.error='';state.status='Skickar…';paint();
+  const started=Date.now();
+  try{
+   const res=await gmRequest({method:'POST',url:WPI_CHARGER_REPORT_URL,data:JSON.stringify(payload),
+    headers:{'Content-Type':'text/plain;charset=utf-8'},timeout:20000});
+   let reply=null;
+   try{reply=JSON.parse(res.responseText||'');}catch(_){}
+   if(!reply)throw Error('Arket svarade inte som väntat'+(res.status?' (HTTP '+res.status+')':'')+'.');
+   if(reply.ok){
+    state.sent=true;state.status=`Rapporten finns nu på rad ${reply.row} i arket WPI – Laddarrapporter.`;
+    wpiDiag('charger-report-sent',{ok:true,row:reply.row,ms:Date.now()-started,rows:state.rows.length,sources:payload.sources.length});
+   }else{
+    state.status='';state.error=String(reply.error||'Arket tog inte emot rapporten.');
+    wpiDiag('charger-report-sent',{ok:false,duplicate:!!reply.duplicate,ms:Date.now()-started,reason:String(reply.error||'').slice(0,80)});
+   }
+  }catch(e){
+   state.status='';state.error='Rapporten kunde inte skickas: '+String(e?.message||e)+' Kopiera raden och klistra in den i arket i stället.';
+   wpiDiag('charger-report-failed',{ms:Date.now()-started,reason:String(e?.message||e).slice(0,80)});
+  }finally{
+   state.sending=false;paint();
+  }
+ }
+ function chargerReportBlock(r){
+  const id=String(r.place.id);
+  const box='padding:4px 5px;border-bottom:1px solid #c8d0d4;font-size:11px;line-height:1.3';
+  if(!chargerReport||chargerReport.placeId!==id){
+   return `<div data-wpi-charger-report style="${box};display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+    <button type="button" data-wpi-report-open title="Rapportera fel antal, typ eller effekt till arket WPI – Laddarrapporter">Rapportera laddare</button>
+    <small style="color:#64717a">Fel laddare som inte går att ändra i WME</small></div>`;
+  }
+  const state=chargerReport,options=chargerReportOptions(r);
+  const wme=chargerReportRowsText(chargerReportWmeRows())||'inga laddare inlästa';
+  const plugs=[...new Set([...CHARGER_PLUG_TYPES,...chargerReportWmeRows().map(x=>x.plug),...options.flatMap(o=>o.rows.map(x=>x.plug))].filter(Boolean))];
+  const fillButtons=[...options.map(o=>({key:o.key,label:o.label})),{key:'wme',label:'WME'}]
+   .map(o=>`<button type="button" data-wpi-report-fill="${esc(o.key)}" aria-pressed="${state.from===o.key}" style="${state.from===o.key?'font-weight:700':''}">${esc(o.label)}</button>`).join(' ');
+  const input='font-size:11px;padding:1px 3px;box-sizing:border-box;width:100%';
+  const rows=state.rows.map((row,i)=>`<div style="display:grid;grid-template-columns:44px minmax(0,1fr) 58px 20px;gap:4px;align-items:center;margin-bottom:3px">
+    <input type="number" min="1" step="1" value="${esc(row.count)}" data-wpi-report-field="count:${i}" aria-label="Antal" style="${input}">
+    <input type="text" list="wpi-plug-types" value="${esc(row.plug)}" data-wpi-report-field="plug:${i}" aria-label="Kontakttyp" style="${input}">
+    <input type="number" min="1" step="any" value="${esc(row.kw)}" data-wpi-report-field="kw:${i}" aria-label="Effekt i kW" style="${input}">
+    <button type="button" data-wpi-report-remove="${i}" title="Ta bort raden" aria-label="Ta bort raden" style="padding:0">×</button></div>`).join('');
+  const sendButton=WPI_CHARGER_REPORT_URL&&!state.sent
+   ?`<button type="button" data-wpi-report-send ${state.sending?'disabled':''} style="font-weight:700">Skicka</button>`:'';
+  return `<div data-wpi-charger-report style="${box};display:grid;gap:4px;background:#f7f9fa">
+   <b>Rapportera laddare</b>
+   <div><span style="color:#64717a">I WME:</span> ${esc(wme)}</div>
+   <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap"><span style="color:#64717a">Rättelse, fyll i från</span> ${fillButtons}</div>
+   <div style="display:grid;grid-template-columns:44px minmax(0,1fr) 58px 20px;gap:4px;color:#64717a"><span>Antal</span><span>Kontakt</span><span>kW</span><span></span></div>
+   ${rows}<datalist id="wpi-plug-types">${plugs.map(p=>`<option value="${esc(p)}"></option>`).join('')}</datalist>
+   <div><button type="button" data-wpi-report-add>+ Lägg till rad</button></div>
+   <div style="color:#64717a">Blir i arket: <span data-wpi-report-preview style="color:#1f2a30">${esc(chargerReportRowsText(state.rows))}</span></div>
+   <label style="display:grid;gap:2px"><span style="color:#64717a">Källa, en https-länk per rad</span>
+    <textarea rows="2" data-wpi-report-field="links" style="${input}">${esc(state.links)}</textarea></label>
+   <label style="display:grid;gap:2px"><span style="color:#64717a">Kommentar (krävs utan källa)</span>
+    <textarea rows="2" data-wpi-report-field="note" maxlength="500" style="${input}">${esc(state.note)}</textarea></label>
+   <div data-wpi-report-error aria-live="polite" style="color:#b42318">${esc(state.error)}</div>
+   <div data-wpi-report-status aria-live="polite" style="color:#1d6b3a">${esc(state.status)}</div>
+   <div style="display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap">
+    <button type="button" data-wpi-report-copy title="Kopiera raden för att klistra in den i arket">Kopiera rad</button>
+    ${sendButton}
+    <button type="button" data-wpi-report-cancel>${state.sent?'Stäng':'Avbryt'}</button>
+   </div>
+   ${WPI_CHARGER_REPORT_URL?'':'<small style="color:#64717a">Arkets webbapp är inte inställd i den här versionen. Kopiera raden och klistra in den i arket.</small>'}
+  </div>`;
+ }
+ function bindChargerReport(content,activeReport){
+  const block=content.querySelector('[data-wpi-charger-report]');
+  if(!block)return;
+  block.querySelector('[data-wpi-report-open]')?.addEventListener('click',()=>{if(!current)return;chargerReportOpen(current);paint();});
+  const state=chargerReport;
+  if(!state||!current||state.placeId!==String(current.place?.id))return;
+  const preview=block.querySelector('[data-wpi-report-preview]');
+  block.querySelectorAll('[data-wpi-report-field]').forEach(el=>el.addEventListener('input',()=>{
+   const [field,index]=el.dataset.wpiReportField.split(':');
+   if(field==='links'||field==='note')state[field]=el.value;
+   else if(state.rows[Number(index)])state.rows[Number(index)][field]=el.value;
+   state.error='';
+   const err=block.querySelector('[data-wpi-report-error]');if(err)err.textContent='';
+   if(preview)preview.textContent=chargerReportRowsText(state.rows);
+  }));
+  block.querySelectorAll('[data-wpi-report-fill]').forEach(btn=>btn.addEventListener('click',()=>{
+   const key=btn.dataset.wpiReportFill;
+   chargerReportFill(state,key==='wme'?null:chargerReportOptions(current).find(o=>o.key===key)||null);
+   paint();
+  }));
+  block.querySelector('[data-wpi-report-add]')?.addEventListener('click',()=>{state.rows.push({count:1,plug:'CCS2',kw:''});paint();});
+  block.querySelectorAll('[data-wpi-report-remove]').forEach(btn=>btn.addEventListener('click',()=>{
+   state.rows.splice(Number(btn.dataset.wpiReportRemove),1);paint();
+  }));
+  block.querySelector('[data-wpi-report-cancel]')?.addEventListener('click',()=>{chargerReport=null;paint();});
+  block.querySelector('[data-wpi-report-copy]')?.addEventListener('click',()=>{
+   const problem=chargerReportProblem(state);
+   if(problem){state.error=problem;paint();return;}
+   const text=chargerReportTsv(chargerReportPayload(current,state));
+   try{GM_setClipboard(text,'text');state.status='Raden är kopierad. Klistra in den under sista raden i arket.';}
+   catch(_){state.error='Raden kunde inte kopieras.';}
+   wpiDiag('charger-report-copied',{rows:state.rows.length});
+   paint();
+  });
+  block.querySelector('[data-wpi-report-send]')?.addEventListener('click',()=>{sendChargerReport(current);});
+  if(activeReport){
+   const el=block.querySelector(`[data-wpi-report-field="${activeReport.key}"]`);
+   if(el){el.focus();try{if(activeReport.start!=null)el.setSelectionRange(activeReport.start,activeReport.end);}catch(_){}}
+  }
  }
 
  // 0.18.32: hovring över en rad i kartöversikten markerar platsen på WME-kartan med en orange
