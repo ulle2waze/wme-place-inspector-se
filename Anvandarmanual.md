@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.43 · uppdaterad 2026-12-22 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.44 · uppdaterad 2026-12-22 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.43 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.44 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -186,15 +186,17 @@ Vill du ångra innan du sparat använder du WME:s ångra-knapp som vanligt.
 
 **Laddstationer.** ✎ och Alla → WME fungerar för Location in venue, Network, Kostnad, Betalsätt och Access type. Network väljs ur WME:s lista över nätverk, och ett entydigt kortare namn räcker, till exempel *Vattenfall* för *Vattenfall InCharge*. Betalsätt läggs till: de betalsätt som redan finns i WME tas inte bort, även om de inte står i förslaget. Location in venue får vara högst 270 tecken. För Laddare lägger **✎** in laddaren i WME:s formulär för nya laddare. Importerade laddare är låsta i WME och kan inte ändras av WPI. Saknar platsen adress helt i WME använder WPI kartområdets län och land när gata, husnummer eller ort läggs in.
 
-**Rapportera laddare.** Laddarnas antal, typ och effekt går ofta inte att ändra i WME, eftersom laddare från Waze feed är låsta. Klicka **Rapportera laddare** under positionskontrollen för att rapportera fel laddare till arket *WPI – Laddarrapporter*:
+**Rapportera laddare.** Laddarnas antal, typ och effekt går ofta inte att ändra i WME, eftersom laddare från Waze feed är låsta. Klicka **Rapportera laddare** under positionskontrollen för att rapportera fel laddare till arket *WPI – Charger reports*:
 
 1. **I WME** visar laddarna som WME har nu. WPI läser dem när du har öppnat fliken med laddarna.
 2. **Rättelse** är förifylld från AI:ns förslag, med en rad per laddartyp: antal, kontakttyp och effekt i kW. Ändra det som behövs, lägg till rader eller ta bort dem. Med **Fyll i från** byter du mellan AI-kolumnerna och WME.
 3. **Källa** är förifylld med AI:ns länk för laddarna. Klistra gärna in operatörens sida för just den stationen, en https-länk per rad.
 4. **Kommentar** krävs om du inte har någon källa, till exempel *sett på plats 2026-12-20*.
-5. Tryck **Skicka**. Raden hamnar i arket med ditt WME-namn och status Ny. **Kopiera rad** ger raden för att klistra in den själv, om sändningen inte fungerar.
+5. Tryck **Skicka**. Raden hamnar i arket med ditt WME-namn och status New. **Kopiera rad** ger raden för att klistra in den själv, om sändningen inte fungerar och du har tillgång till arket.
 
-Har platsen redan en öppen rapport (status Ny eller Rapporterad) läggs ingen ny rad till, och WPI visar vilken rad som redan finns. Varje redigerare kan skicka högst 30 rapporter per dag.
+Har platsen redan en öppen rapport (status New eller Reported) läggs ingen ny rad till, och WPI visar vilken rad som redan finns. Varje redigerare kan skicka högst 30 rapporter per dag.
+
+Arket är på engelska. Kontakttyper som *Typ 2 - Mennekes* står där som *Type 2 - Mennekes*, och skaparen som *Waze feed* eller *Editor*. **Blir i arket** i formuläret visar rättelsen som den kommer att stå i arket. Statusarna i arket är New, Reported och Fixed.
 
 **Alla → WME.** Under varje AI-kolumn finns **Alla → WME**, som lägger in alla den AI:ns förslag på en gång. Rader med förslag har en kryssruta till höger om fältnamnet. Bocka ur de fält du inte vill ha med: raden blir grå och knappen visar till exempel **Valda (9) → WME**, med antalet fält som läggs in. Valen gäller tills du väljer en annan plats. Håll musen över knappen för att se hela texten.
 
@@ -249,8 +251,8 @@ Meddelanden som kräver att du gör något visas i rött i panelen och i kartöv
 | Hittade inte Location in place / Network / Kostnad / Betalningssätt i WME. | Välj laddstationen i WME, öppna fliken Allmänt och klicka ✎ igen. |
 | Nätverket "…" finns inte entydigt i WME:s lista. | Välj nätverket själv i WME. WPI väljer bara när namnet passar ett enda nätverk. |
 | Okänt betalsätt: … | Välj betalsättet själv i WME. WPI känner igen WME:s betalsätt på svenska och engelska. |
-| Det finns redan en öppen rapport för platsen (rad …). | Platsen är redan rapporterad. Komplettera raden i arket om du har mer att lägga till. |
-| Rapporten kunde inte skickas: … | Tryck **Kopiera rad** och klistra in raden under sista raden i arket. Kvarstår felet: skicka AI-loggen. |
+| Det finns redan en öppen rapport för platsen (rad …). | Platsen är redan rapporterad. Har du mer att lägga till: komplettera raden om du har tillgång till arket, annars kontakta utvecklaren. |
+| Rapporten kunde inte skickas: … | Försök igen om en stund. Har du tillgång till arket: tryck **Kopiera rad** och klistra in raden under sista raden. Kvarstår felet: skicka AI-loggen. |
 | Ange en källa eller förklara i kommentaren. | Klistra in en https-länk som visar laddarna, eller skriv i kommentaren hur du vet, till exempel sett på plats. |
 | ChatGPT-fliken stängdes innan svaret kom. | Starta om GPT-granskningen. |
 | Den gamla platsen kunde inte raderas. | Flyttkopian är skapad. Radera den gamla platsen själv i WME. |

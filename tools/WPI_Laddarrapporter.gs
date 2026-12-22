@@ -1,6 +1,8 @@
-// WPI – Laddarrapporter
+// WPI – Charger reports
 // Tar emot rapporter om fel laddare från WME Place Inspector SE och lägger dem som rader i fliken
-// Rapporter. Webbappen kan bara lägga till rader. Den visar aldrig arkets innehåll.
+// Reports. Webbappen kan bara lägga till rader. Den visar aldrig arkets innehåll.
+// Arket är på engelska: rubriker, status (New, Reported, Fixed) och värden som WPI skickar på
+// svenska (skapare, kontakttyp) översätts här. Felbeskeden till WPI är på svenska.
 //
 // Installation: öppna arket → Tillägg → Apps Script, ersätt koden med den här och spara.
 // Distribuera → Ny distribution → Webbapp, Kör som: Jag, Vem har åtkomst: Alla.
@@ -9,12 +11,13 @@
 /** @OnlyCurrentDoc */
 // Raden ovan begränsar skriptets behörighet till det här arket.
 
-const SHEET_NAME = 'Rapporter';
+const SHEET_NAME = 'Reports';
 const MAX_PER_REPORTER_PER_DAY = 30;
 const MAX_PER_DAY = 300;
-const OPEN_STATUSES = ['Ny', 'Rapporterad'];
-// Kolumner: Tid, Rapportör, Plats, Plats-ID, WME-länk, Adress, Nätverk, Skapad av,
-// Laddare i WME, Rättelse, Källa, Kommentar, Status
+const OPEN_STATUSES = ['New', 'Reported'];
+const ORIGINS = { 'Waze feed': 'Waze feed', 'Redigerare': 'Editor', 'Okänd': 'Unknown' };
+// Kolumner: Time, Reporter, Place, Place ID, WME link, Address, Network, Created by,
+// Chargers in WME, Correction, Source, Comment, Status
 const COLUMNS = 13;
 
 function doGet() {
@@ -56,12 +59,12 @@ function doPost(e) {
       link,
       text_(report.address),
       text_(report.network),
-      text_(report.origin),
-      text_(report.wmeChargers),
-      text_(report.correction),
+      text_(ORIGINS[report.origin] || report.origin),
+      text_(plugs_(report.wmeChargers)),
+      text_(plugs_(report.correction)),
       (report.sources || []).join('\n'),
       text_(report.comment),
-      'Ny'
+      'New'
     ]);
     const row = sheet.getLastRow();
     sheet.getRange(row, 1).setNumberFormat('yyyy-mm-dd hh:mm');
@@ -118,6 +121,11 @@ function findOpenReport_(sheet, placeId) {
     if (values[i][3] === String(placeId) && OPEN_STATUSES.indexOf(values[i][12]) >= 0) return i + 2;
   }
   return 0;
+}
+
+// Kontakttyper med svenska namn från WPI, till exempel Typ 2 - Mennekes.
+function plugs_(value) {
+  return String(value == null ? '' : value).replace(/\bTyp (\d)/g, 'Type $1');
 }
 
 // Text som börjar med = + - @ skulle tolkas som formel i arket.
