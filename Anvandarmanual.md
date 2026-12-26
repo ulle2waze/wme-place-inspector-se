@@ -1,6 +1,6 @@
 # WPI – Användarmanual (beta)
 
-Version 0.18.44 · uppdaterad 2026-12-22 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
+Version 0.18.46 · uppdaterad 2026-12-26 · [Projektsidan](https://github.com/ulle2waze/wme-place-inspector-se)
 
 ## Vad WPI gör
 
@@ -30,7 +30,7 @@ Du behöver Chrome på en dator, tillägget Tampermonkey och vara inloggad i bå
 1. Installera Tampermonkey från Chrome Web Store eller [tampermonkey.net](https://www.tampermonkey.net/).
 2. Ge Tampermonkey rätt att köra skript: högerklicka på Tampermonkey-ikonen, välj **Hantera tillägg** och slå på **Tillåt användarskript** (*Allow User Scripts*). Utan det körs inga skript alls.
 3. Öppna installationslänken: **[Installera WPI](https://raw.githubusercontent.com/ulle2waze/wme-place-inspector-se/main/WME_Place_Inspector_SE.user.js)**. Tampermonkey visar skriptets sida. Klicka på **Installera**.
-4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.44 · BETA*.
+4. Ladda om WME. WPI:s panel visas med versionsnumret i rubriken, till exempel *v0.18.46 · BETA*.
 5. Om Tampermonkey frågar om WPI får kontakta en webbplats: välj **Tillåt alltid alla domäner** (*Always allow all domains*). Det är källsidor som WPI läser för att kontrollera en plats, och de hämtas utan dina inloggningsuppgifter.
 
 **Uppdateringar**
@@ -51,7 +51,7 @@ Panelen visas i WME när skriptet är installerat. Dra i rubriken för att flytt
 
 Under rubriken visar panelen den markerade platsen och, efter en granskning, jämförelsetabellen. Listan **Granskade platser** innehåller de platser du har granskat med GPT eller Gemini, eller importerat manuellt, sedan du laddade WME. Den visas när det finns en annan granskad plats än den som är markerad. Välj en plats i listan för att gå tillbaka till den och dess svar.
 
-**Laddstationer.** För en laddstation har tabellen också raderna Location in venue (i WME heter fältet numera *Location in place*), Network, Kostnad, Betalsätt, Access type och Laddare. Överst står **Skapad av** med namn och datum, och en märkning: **Waze feed** (lila), **Redigerare** (grå) eller **Okänd**. Laddstationer som Waze feed har skapat får laddarnas data och beläggning från flödet. Feed-kontot heter *evcs feed 1* och känns igen även när WME inte har läst in namnet. Håll musen över märkningen för mer information. Laddarna läser WPI när du har öppnat fliken med laddarna i WME. Gemini får en fråga för laddstationer som börjar med att söka efter stationen på namn och ort, eftersom Gemini annars ofta svarade utan att söka.
+**Laddstationer.** För en laddstation har tabellen också raderna Location in venue (i WME heter fältet numera *Location in place*), Network, Kostnad, Betalsätt, Access type och Laddare. Överst står **Skapad av** med namn och datum, och en märkning: **Waze feed** (lila), **Redigerare** (grå) eller **Okänd**. Laddstationer som Waze feed har skapat får laddarnas data och beläggning från flödet. Feed-kontot heter *evcs feed 1* och känns igen även när WME inte har läst in namnet. Håll musen över märkningen för mer information. Laddarna läser WPI när du har öppnat fliken med laddarna i WME. Gemini får en fråga för laddstationer som börjar med att söka efter stationen på namn och ort, eftersom Gemini annars ofta svarade utan att söka. ChatGPT och Gemini ombeds också söka först på operatörens egen webbplats för laddning, till exempel allego.eu eller circlek.se. Operatören tas från Network i WME, eller från platsens namn när Network är tomt. Laddkartor används bara när operatörens webbplats saknar uppgiften. För små operatörer utan egen webbplats för laddning skickas bara operatörens namn.
 
 Under Skapad av finns två kontroller som bara använder WME:s egna data:
 
@@ -110,13 +110,19 @@ Raden direkt ovanför tabellen förklarar färgerna med samma rutor som i tabell
 
 **Starta flera platser**
 
-1. Välj **Granska med:** GPT, Gemini eller Båda.
+1. Välj **Granska med:** GPT, Gemini eller Båda. Med **Byt AI vid fel** ikryssat startar den andra tjänsten automatiskt om den du valde inte ger något användbart svar (se nedan).
 2. Klicka **Start** på alla platser du vill granska, direkt efter varandra. Varje klick läggs i en kö och rutorna blir blå med en gång.
 3. WPI startar platserna en i taget och sköter väntetiderna själv. Klickar du på en plats i listan medan kön arbetar väljs den när kön har läst in platserna. Du behöver inte klicka igen.
 
 **Granska alla.** Knappen **Granska alla (n)** granskar de ikryssade platserna i listan som inte redan har ett svar eller granskas just nu. Siffran visar hur många det blir. Högst 20 platser tas per omgång, och är de fler visar knappen till exempel *Granska 20 av 34*. Omgången följer **Granska med**. Högst 5 granskningar per tjänst pågår samtidigt, och så fort en blir klar startar nästa. Väntande platser har blå rutor. Klicka på en blå ruta för att ta bort platsen ur omgången. Knappen visar **Stoppa (n kvar)** medan omgången pågår: Stoppa tar bort de väntande, medan de som redan har startat blir klara. Når ChatGPT eller Gemini sin användningsgräns stoppas omgången.
 
 **Arbeta med en plats under tiden.** Har du själv valt en plats i WME startar kön och Granska alla de andra platserna i bakgrunden, utan att byta plats. Frågan byggs då av platsens uppgifter i WME. Google-texten från External providers följer bara med om platsen har varit öppen tidigare. Har du ingen plats vald väljer WPI platserna en i taget, och då följer Google-texten med.
+
+**Byt AI vid fel.** Kryssrutan sitter bredvid **Granska med** och är på som standard. Granskas en plats bara med GPT eller bara med Gemini, startar den andra tjänsten automatiskt när den första
+- misslyckas, till exempel när den inte svarar, visar ett fel, har nått sin gräns eller ger ett svar som inte går att använda, eller
+- ger ett svagt svar: sökningen misslyckades, svaret saknar källor (för Gemini efter det andra försöket) eller inget fält är verifierat. Avvikelser och fält som saknas i WME räknas som verifierade.
+
+Bytet sker en gång per plats. Det sker inte om den andra tjänsten redan granskar eller har granskat platsen, inte om du själv avbryter, och inte för inklistrad text. Ett besked visar vad som hände, till exempel *Circle K Laddstation – Gemini gav inga källor. GPT tar över.* Bytet startar i bakgrunden och väljer inte om platsen i WME. Är den andra tjänstens platser upptagna väntar bytet, i högst 15 minuter. Bytet gäller också granskningar som du startar från panelen.
 
 En plats med ett AI-svar som du inte har följt upp ligger kvar i listan även när du flyttat kartan, markerad *utanför kartvyn*.
 
@@ -196,7 +202,7 @@ Vill du ångra innan du sparat använder du WME:s ångra-knapp som vanligt.
 
 Har platsen redan en öppen rapport (status New eller Reported) läggs ingen ny rad till, och WPI visar vilken rad som redan finns. Varje redigerare kan skicka högst 30 rapporter per dag.
 
-Arket är på engelska. Kontakttyper som *Typ 2 - Mennekes* står där som *Type 2 - Mennekes*, och skaparen som *Waze feed* eller *Editor*. **Blir i arket** i formuläret visar rättelsen som den kommer att stå i arket. Statusarna i arket är New, Reported och Fixed.
+Arket är på engelska. Kontakttyper som *Typ 2 - Mennekes* står där som *Type 2 - Mennekes*, och skaparen som *Waze feed* eller *Editor*. **Blir i arket** i formuläret visar rättelsen som den kommer att stå i arket. Statusarna i arket är New, Reported och Fixed. Har rapporten flera källor blir var och en en egen klickbar länk i arket.
 
 **Alla → WME.** Under varje AI-kolumn finns **Alla → WME**, som lägger in alla den AI:ns förslag på en gång. Rader med förslag har en kryssruta till höger om fältnamnet. Bocka ur de fält du inte vill ha med: raden blir grå och knappen visar till exempel **Valda (9) → WME**, med antalet fält som läggs in. Valen gäller tills du väljer en annan plats. Håll musen över knappen för att se hela texten.
 
@@ -240,7 +246,10 @@ Meddelanden som kräver att du gör något visas i rött i panelen och i kartöv
 | WPI såg inget läsbart slutsvar i Gemini-chatten. | Starta om granskningen. Kvarstår felet: titta i Gemini-fliken om svaret syns och skicka AI-loggen. |
 | WPI förkastade Geminis slutsvar: … | Geminis svar gick inte att använda, av skälet som står efter kolonet. Starta om granskningen. Kvarstår felet: skicka AI-loggen och gärna Geminis svar. |
 | Gemini kunde inte söka på webben och gav inga källor. | Gemini skrev själv att webbsökningen inte gick. Jämför med ChatGPT, eller granska med Gemini igen senare. |
-| GPT stoppades efter 10 minuter utan komplett svar | Titta i ChatGPT-fliken efter felmeddelanden eller gränser, och starta om. |
+| GPT stoppades efter 10 minuter utan komplett svar | Titta i ChatGPT-fliken efter felmeddelanden eller gränser, och starta om. Tiden räknas från att frågan skickades. |
+| ChatGPT visade ett felmeddelande i chatten. | Starta om GPT-granskningen. Med **Byt AI vid fel** tar Gemini över automatiskt. |
+| ChatGPT slutade utan att ge något svar. | ChatGPT slutade skriva och inget svar kom på en minut. Starta om GPT-granskningen. Med **Byt AI vid fel** tar Gemini över automatiskt. |
+| … kunde inte ta över: … | Den andra tjänsten kunde inte starta, av skälet efter kolonet, till exempel en användningsgräns. Starta den själv senare. |
 | Kunde inte bekräfta att frågan skickades. | Titta i ChatGPT-fliken innan du försöker igen, så att frågan inte skickas två gånger. |
 | Alla GPT-platser är upptagna / Alla Gemini-granskningar pågår | Vänta tills någon granskning är klar och klicka Start igen. |
 | Vänta tills startkön är klar. | Visas om du startar en granskning eller en tolkning från panelen medan startkön arbetar. Vänta några sekunder. En plats du klickar på i kartöversikten väljs automatiskt när kön är klar. |

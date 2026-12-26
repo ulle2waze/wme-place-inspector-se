@@ -68,6 +68,7 @@ function doPost(e) {
     ]);
     const row = sheet.getLastRow();
     sheet.getRange(row, 1).setNumberFormat('yyyy-mm-dd hh:mm');
+    linkSources_(sheet.getRange(row, 11), report.sources || []);
     quota.count();
     return json_({ ok: true, row: row });
   } finally {
@@ -121,6 +122,19 @@ function findOpenReport_(sheet, placeId) {
     if (values[i][3] === String(placeId) && OPEN_STATUSES.indexOf(values[i][12]) >= 0) return i + 2;
   }
   return 0;
+}
+
+// Arket gör bara en ensam adress klickbar. Med flera källor, en per rad i cellen, får varje
+// källa en egen länk.
+function linkSources_(range, sources) {
+  if (!sources.length) return;
+  const builder = SpreadsheetApp.newRichTextValue().setText(sources.join('\n'));
+  let start = 0;
+  sources.forEach(function (url) {
+    builder.setLinkUrl(start, start + url.length, url);
+    start += url.length + 1;
+  });
+  range.setRichTextValue(builder.build());
 }
 
 // Kontakttyper med svenska namn från WPI, till exempel Typ 2 - Mennekes.

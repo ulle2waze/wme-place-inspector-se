@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Place Inspector SE
 // @namespace    https://www.waze.com/editor
-// @version      0.18.44
+// @version      0.18.46
 // @description  Granskar platser i Waze Map Editor med ChatGPT och Gemini i tillfälliga chattar. Sparandet i WME görs alltid manuellt.
 // @author       ulle2waze
 // @homepageURL  https://github.com/ulle2waze/wme-place-inspector-se
@@ -35,7 +35,7 @@
 'use strict';
 
 // WPI diagnostics: no prompt, answer, page text or WME field values.
-const WPI_DIAG_VERSION='0.18.44';
+const WPI_DIAG_VERSION='0.18.46';
 // Delade nycklar mellan WME och WPI:s Gemini-flikar.
 const WPI_GEMINI_FLOW_KEY='wpi-gemini-flow-v1';
 const WPI_GEMINI_FAULT_KEY='wpi-gemini-test-skip-clicks';
@@ -91,6 +91,16 @@ const WPI_GEMINI_IGNORED_MESSAGE='Gemini tar inte emot WPI:s klick just nu. Star
 const WPI_GEMINI_LIMIT_KEY='wpi-gemini-usage-limit-v1';
 const WPI_CHATGPT_LIMIT_KEY='wpi-chatgpt-usage-limit-v1';
 const WPI_GEMINI_LIMIT_MESSAGE='Gemini har nått sin användningsgräns. Vänta tills gränsen återställs, eller granska med GPT.';
+// 0.18.46: ChatGPT stoppas tidigt när chatten visar ett fel, eller när varken svar eller pågående
+// svar har synts på 60 s efter att frågan skickades. I loggarna 21 dec (0.18.17–0.18.41) kom alla
+// svar som väntade på synlig flik inom 13 s, och alla sändningar bekräftades med pågående svar.
+const WPI_CHATGPT_ERROR_MESSAGE='ChatGPT visade ett felmeddelande i chatten.';
+const WPI_CHATGPT_STALLED_MESSAGE='ChatGPT slutade utan att ge något svar.';
+const WPI_CHATGPT_STALL_MS=60000;
+// 0.18.46: används bara en AI-tjänst och den inte svarar eller ger ett svagt svar, startar den
+// andra automatiskt, en gång per plats. Kryssrutan Byt AI vid fel i kartöversikten, på som standard.
+const WPI_AI_FALLBACK_KEY='wpi-ai-fallback-v1';
+const wpiAiFallbackEnabled=()=>{try{return GM_getValue(WPI_AI_FALLBACK_KEY,true)!==false;}catch(_){return true;}};
 const WPI_CHATGPT_LIMIT_MESSAGE='ChatGPT har nått sin användningsgräns. Vänta tills gränsen återställs, eller granska med Gemini.';
 // Gemini avstår ibland från webbsökning och svarar utan källor: i 0.18.0 vartannat svar
 // (6–9 s, under 1 120 tecken). WPI frågar då om en gång i en ny tillfällig chatt (0.18.1).
@@ -2831,6 +2841,20 @@ if(location.hostname==='chatgpt.com'){
   timer=setTimeout(wake,250);
  });
  const supersededJob=()=>{const e=Error('Jobbet ersattes eller avslutades.');e.wpiSuperseded=true;return e;};
+ // Fel i chatten (0.18.46): ChatGPT visar felet i svarsrutan eller som notis. Användarens egen
+ // fråga räknas inte. Returnerar den träffade frasen, för loggen.
+ const chatgptErrorShown=()=>{
+  const re=/(something went wrong|an error occurred|error in message stream|error generating a response|there was an error|network error|något gick fel|ett fel uppstod|det uppstod ett fel|nätverksfel)/i;
+  const assistants=document.querySelectorAll('[data-message-author-role="assistant"]');
+  const nodes=[...document.querySelectorAll('[role="alert"],[class*="text-token-text-error"],[class*="text-red-"],[class*="border-red-"]')];
+  if(assistants.length)nodes.push(assistants[assistants.length-1]);
+  for(const node of nodes){
+   if(!node||node.closest?.('[data-message-author-role="user"]'))continue;
+   const found=String(node.innerText||node.textContent||'').slice(0,600).match(re);
+   if(found)return found[1].toLowerCase();
+  }
+  return '';
+ };
  // Användningsgräns (0.18.1): ChatGPT visar gränsen som eget svar eller som notis vid
  // skrivfältet. Varje del prövas för sig, så att JSON i en annan del inte döljer notisen.
  const chatgptLimitWord=()=>{
@@ -2847,7 +2871,7 @@ if(location.hostname==='chatgpt.com'){
  };
  const waitForAnswer=async job=>{
   let last='',stable=0,waitingForView=false,lastVisible=document.hidden,lastLimitCheck=0;
-  let rejectedKey='',rejectedSince=0;
+  let rejectedKey='',rejectedSince=0,lastErrorCheck=0,idleSince=0;
   let sawStreaming=chatgptIsStreaming();
   const started=Date.now();
   while(true){
@@ -2873,6 +2897,14 @@ if(location.hostname==='chatgpt.com'){
      throw error;
     }
    }
+   if(!json&&!streaming&&Date.now()-started>=8000&&Date.now()-lastErrorCheck>=2000){
+    lastErrorCheck=Date.now();
+    const shown=chatgptErrorShown();
+    if(shown){
+     wpiDiag('chatgpt-error-shown',{phrase:shown,elapsedMs:Date.now()-started},job.token);
+     throw Error(WPI_CHATGPT_ERROR_MESSAGE);
+    }
+   }
    if(json && json===last)stable++;
    else{last=json;stable=0;}
    if(last && !streaming && stable>=6){
@@ -2886,6 +2918,14 @@ if(location.hostname==='chatgpt.com'){
      throw Error('GPT-svaret för platsen kunde inte importeras. '+rejected.issue);
     }
    }else{rejectedKey='';rejectedSince=0;}
+   // Inget svar och inget pågående svar (0.18.46). Ett avvisat svar sköts av raden ovan.
+   if(!json&&!streaming&&!rejected){
+    if(!idleSince)idleSince=Date.now();
+    else if(Date.now()-idleSince>=WPI_CHATGPT_STALL_MS){
+     wpiDiag('chatgpt-stalled',{idleMs:Date.now()-idleSince,elapsedMs:Date.now()-started,sawStreaming,hidden:document.hidden},job.token);
+     throw Error(WPI_CHATGPT_STALLED_MESSAGE);
+    }
+   }else idleSince=0;
 
    // A hidden ChatGPT view can finish without mounting readable messages.
    // Retain the job, never send it again, and resume reading on visibility.
@@ -3265,7 +3305,7 @@ if(location.hostname==='chatgpt.com'){
  return;
 }
 
-const VERSION='0.18.44', host=unsafeWindow;
+const VERSION='0.18.46', host=unsafeWindow;
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const arr=x=>Array.isArray(x)?x:[], has=x=>x!==null&&x!==undefined&&String(x).trim()!=='';
 // Antal källor och fördelning av statusar i ett importerat svar, för loggen (0.18.1).
@@ -3494,6 +3534,113 @@ function serviceProfilePromptRule(r){
 // 0.18.39: tak för laddstationens listor i frågan, oavsett var de kommer ifrån. En för bred
 // sökning i WME-panelen gjorde laddstationsfrågorna cirka 4 kB längre (logg 21 dec 2026).
 const CHARGING_PROMPT_LIST_MAX={allowedNetworks:120,allowedCosts:6,allowedPaymentMethods:12};
+// 0.18.45: operatörernas webbplatser för laddning. Namnen är exakt som i WME:s Network-lista (58 val,
+// lästa i WME 22 dec 2026). Domänerna kontrollerades med webbsökning samma dag. Nätverk utan domän
+// (små operatörer, installatörer och betalappar där ingen egen webbplats för laddning hittades) får
+// bara operatörens namn i frågan. Alias används när Network är tomt och operatören tas från namnet.
+// Funktionen bygger listan vid varje anrop, så att den fungerar oavsett var i skriptet den anropas.
+function chargingOperatorSites(){
+ return {
+  'ChargeNode':{domains:['chargenode.eu']},
+  'Fortum Charge & Drive':{domains:['fortum.se'],aliases:['Fortum']},
+  'Chargestop':{domains:[]},
+  'Park & Charge i Sverige AB':{domains:[],aliases:['Park & Charge','Park and Charge']},
+  'Recharge':{domains:['rechargeinfra.com'],page:'rechargeinfra.com/se/laddkarta/'},
+  'Cloud Charge':{domains:[],aliases:['CloudCharge']},
+  'Pay N Charge':{domains:['payncharge.se'],aliases:['PayNCharge']},
+  'Pair Recharge':{domains:['pair.se']},
+  'Assemblin Charge':{domains:[]},
+  'Vattenfall InCharge':{domains:['incharge.vattenfall.se'],page:'incharge.vattenfall.se/ladda-pa-vagen/hitta-laddstationer',aliases:['InCharge','Vattenfall']},
+  'Community by Shell Recharge':{domains:[],aliases:['Shell Recharge']},
+  'Porsche Charging':{domains:[],aliases:['Porsche']},
+  'Stockholm Parkering':{domains:['stockholmparkering.se'],page:'stockholmparkering.se/anlaggningar/'},
+  'Mälarenergi':{domains:['malarenergi.se'],page:'malarenergi.se/ladda-elbil/publika-laddstationer/'},
+  'Nima Energy':{domains:[]},
+  'Sandviken Energi':{domains:[]},
+  'Umeå Energi':{domains:[]},
+  'Luleå Energi':{domains:['luleaenergi.se'],page:'luleaenergi.se/produktion-och-infrastruktur/laddinfrastruktur/'},
+  'Rexel':{domains:['rexel.se']},
+  'EVcore':{domains:[]},
+  'Clever':{domains:[]},
+  'EVcloud':{domains:['evcloud.se'],aliases:['EV Cloud']},
+  'Circle K':{domains:['circlek.se'],page:'circlek.se/laddning'},
+  'Allego':{domains:['allego.eu'],page:'allego.eu/find-us/sweden/'},
+  'Parkster':{domains:[]},
+  'Wattigo':{domains:[]},
+  'Coop':{domains:[]},
+  'Laddkoll':{domains:[]},
+  'Ecotap':{domains:[]},
+  'Swedavia':{domains:['swedavia.se']},
+  'Apcoa':{domains:['apcoa.se'],page:'apcoa.se/elbilsladdning-och-andra-tjaenster/'},
+  'EasyPark':{domains:[]},
+  'Aimo Park':{domains:['aimopark.se'],aliases:['Aimo Charge']},
+  'NIO':{domains:['nio.com'],page:'nio.com/sv_SE/powerswapstations'},
+  'E.ON':{domains:['eon.se','edri.com'],page:'eon.se/ladda-elbil/laddstationer/laddkarta',aliases:['E.ON Drive','EON Drive']},
+  'Milepost':{domains:[]},
+  'OMV eMotion':{domains:[]},
+  'EVBox':{domains:['evbox.com']},
+  'EFUEL':{domains:['efuel.se']},
+  'Eviny':{domains:['charging.eviny.no']},
+  'Bravida':{domains:['bravida.se'],aliases:['Bravida Charge']},
+  'Qwello':{domains:[]},
+  'Plugsurfing':{domains:['plugsurfing.com']},
+  'Waybler':{domains:['waybler.com']},
+  'Eways':{domains:['eways.se']},
+  'OKQ8':{domains:['okq8.se'],page:'okq8.se/hitta-station/'},
+  'Rifil':{domains:['rifil.se']},
+  'Ionity':{domains:['ionity.eu'],page:'ionity.eu/se'},
+  'Mer':{domains:['se.mer.eco']},
+  'Mobill':{domains:[]},
+  'Monta':{domains:['monta.com']},
+  'Tesla':{domains:['tesla.com'],page:'tesla.com/sv_se/findus',aliases:['Supercharger']},
+  'Wattif':{domains:['rexel.se'],page:'rexel.se/swe/elbilsladdning/wattif'},
+  'kWatt':{domains:['kwatt.se']},
+  'Lidl':{domains:['lidl.se'],page:'lidl.se/c/ladda-hos-lidl/s10018428'},
+  'Virta':{domains:['virta.global']},
+  'Spirii':{domains:['spirii.com']}
+ };
+}
+// Operatören tas från WME:s Network. Är det tomt (eller Non-networked) används platsnamnet, och det
+// längsta namn eller alias som står som eget ord i namnet vinner (Pair Recharge före Recharge).
+function chargingOperatorFor(r,d){
+ const sites=chargingOperatorSites();
+ const network=String(d?.network??'').replace(/\s+/g,' ').trim();
+ if(network&&!/^non-networked$/i.test(network)){
+  const key=Object.keys(sites).find(k=>k.toLowerCase()===network.toLowerCase());
+  return key?{name:key,from:'wme',known:true,...sites[key]}:{name:network,from:'wme',known:false,domains:[]};
+ }
+ const placeName=String(r?.place?.name??'');
+ let best=null;
+ for(const [key,site] of Object.entries(sites)){
+  for(const alias of [key,...arr(site.aliases)]){
+   const re=new RegExp('(^|[^\\p{L}\\p{N}])'+alias.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?=$|[^\\p{L}\\p{N}])','iu');
+   if(re.test(placeName)&&(!best||alias.length>best.length))best={key,length:alias.length};
+  }
+ }
+ return best?{name:best.key,from:'name',known:true,...sites[best.key]}:null;
+}
+function chargingOperatorRule(r,op){
+ if(!op)return '';
+ const city=aiAddressLabel(r?.address?.cityName)||aiAddressLabel(r?.address?.city);
+ const who=op.from==='name'?`Trolig operatör enligt platsnamnet: ${op.name}.`:`Operatör enligt WME: ${op.name}.`;
+ const use='använd operatörens sida för stationen som källa för Chargers, Kostnad och Betalsätt. Använd laddkartor och andra tredjepartskällor bara när operatörens webbplats saknar uppgiften. Kontrollera ändå Network mot källorna.';
+ const domains=arr(op.domains);
+ if(!domains.length)return `- ${who} Sök först efter operatörens egen webbplats och dess sida för stationen, och ${use}`;
+ return `- ${who} Operatörens webbplats för laddning: ${domains.join(' och ')}${op.page?` (stationer: ${op.page})`:''}. Sök först där, t.ex. "site:${domains[0]}${city?' '+city:''}", och ${use}`;
+}
+// Till loggen: varifrån operatören kom och om den finns i listan. Namnet loggas bara för nätverk som
+// saknas i listan, så att listan kan kompletteras.
+function chargingOperatorDiag(r,d){
+ const op=chargingOperatorFor(r,d);
+ if(!op)return {from:'none'};
+ return {from:op.from,known:op.known,sites:arr(op.domains).length,...(op.known?{}:{name:String(op.name).slice(0,40)})};
+}
+function chargingOperatorHost(url,op){
+ try{
+  const host=new URL(url).hostname.toLowerCase().replace(/^www\./,'');
+  return arr(op?.domains).some(domain=>{const d=String(domain).toLowerCase().split('/')[0];return host===d||host.endsWith('.'+d);});
+ }catch(_){return false;}
+}
 function chargingPromptData(d){
  if(!d||typeof d!=='object')return d;
  const out={...d};
@@ -3510,6 +3657,7 @@ function chargingListCounts(d){
 function aiPrompt(r,officialHint='',chargingStationData=null,compact=false,{legacyServices=false,manualCopy=false}={}){
  const v=r.place||{};
  const charging=!!chargingStationData;
+ const operatorRule=charging?chargingOperatorRule(r,chargingOperatorFor(r,chargingStationData)):'';
 
  // Skicka bara data som AI faktiskt behöver. Kompakt JSON sparar inputtokens.
  const payload={
@@ -3574,7 +3722,7 @@ LADDSTATION
 Lägg dessutom ALLTID exakt en check för: Network, Kostnad, Betalsätt, Location in venue, Access type, Chargers.
 Använd chargingStation som WME-data och följ dessa regler:
 - Network: verifiera operatör/nätverk från officiell stations-/operatörssida. Använd allowedNetworks när möjligt; om listan är ofullständig får verifierat officiellt namn ändå föreslås.
-- Kostnad: endast allowedCosts. Paid när officiell källa visar att laddning debiteras; Gratis endast när uttryckligen gratis.
+${operatorRule?operatorRule+'\n':''}- Kostnad: endast allowedCosts. Paid när officiell källa visar att laddning debiteras; Gratis endast när uttryckligen gratis.
 - Betalsätt: endast allowedPaymentMethods. App→App; RFID/laddkort/medlemskort→Membership card; uttrycklig webb/ad hoc→Online payment. Flera verifierade värden separeras med komma. Operatörens generella officiella betalinfo får användas om inget stationsundantag finns.
 - Location in venue: endast tydligt källbelagd placering inom området; gissa inte från adress.
 - Access type: Allmän/Privat/Begränsad endast med stöd. Officiell publik stationssida kan belägga Allmän.
@@ -3629,15 +3777,20 @@ ${schema}`;
 // ChatGPT hittade 4–9 källor för samma platser. Gemini får inte exemplet, och frågan börjar med en
 // kort sökuppgift. ChatGPT-frågan är oförändrad.
 const GEMINI_SEARCH_FAILED_EXAMPLE=', till exempel "Webbsökning kunde inte genomföras." när sökningen inte gick att använda.';
-function geminiChargingPrompt(prompt,r){
+// 0.18.45: med en känd webbplats för operatören söker Gemini där först (site:).
+function geminiChargingPrompt(prompt,r,d=null){
  const name=aiAddressLabel(r?.place?.name)||'laddstationen';
  const city=aiAddressLabel(r?.address?.cityName)||aiAddressLabel(r?.address?.city);
- const lead=`Sök först på webben efter ${name}${city?' i '+city:''}: operatörens officiella stationssida, laddkartor och operatörens betalinformation. Bygg granskningen på sökresultaten och ange källornas exakta HTTPS-länkar.`;
+ const op=d?chargingOperatorFor(r,d):null;
+ const site=arr(op?.domains)[0];
+ const lead=site
+  ?`Sök först på webben efter ${name}${city?' i '+city:''}: först på operatörens webbplats ${site} (site:${site}${city?' '+city:''}), därefter laddkartor och operatörens betalinformation. Bygg granskningen på sökresultaten och ange källornas exakta HTTPS-länkar.`
+  :`Sök först på webben efter ${name}${city?' i '+city:''}: operatörens officiella stationssida, laddkartor och operatörens betalinformation. Bygg granskningen på sökresultaten och ange källornas exakta HTTPS-länkar.`;
  return lead+'\n\n'+String(prompt).replace(GEMINI_SEARCH_FAILED_EXAMPLE,'.');
 }
 function geminiDirectPrompt(r,officialHint='',chargingStationData=null,{mode='direct',searchPlace={}}={}){
  // Laddstationer har fler specialfält och använder tills vidare den fullständiga frågan.
- if(chargingStationData)return geminiChargingPrompt(aiPrompt(r,officialHint,chargingStationData,true),r);
+ if(chargingStationData)return geminiChargingPrompt(aiPrompt(r,officialHint,chargingStationData,true),r,chargingStationData);
  const v=r.place||{};
  const payload={
   placeId:String(v.id),
@@ -8450,6 +8603,20 @@ async function writeProposalToWme(key,options={}){
   }
  }
 
+ // 0.18.45: loggar om svaret har operatörens webbplats som källa, för Chargers och för hela svaret.
+ // Bara ja/nej och antal loggas, inga adresser.
+ function logChargingOperatorSources(parsed,source){
+  try{
+   if(!current||!isChargingStation(current))return;
+   const op=chargingOperatorFor(current,currentChargingData());
+   if(!op||!arr(op.domains).length)return;
+   const urls=list=>arr(list).map(s=>String(s?.url||'')).filter(Boolean);
+   const chargers=urls(parsed.checks.find(c=>fieldKey(c.field)==='chargers')?.sources);
+   const all=[...parsed.checks.flatMap(c=>urls(c.sources)),...urls(parsed.sources)];
+   wpiDiag('charging-operator-source',{source,from:op.from,chargerSources:chargers.length,
+    chargersFromOperator:chargers.some(url=>chargingOperatorHost(url,op)),anyFromOperator:all.some(url=>chargingOperatorHost(url,op))});
+  }catch(_){}
+ }
  function importAiResultObject(result,source='manual',{sourceFetchFailed=false}={}){
   if(!current)throw Error('Ingen WME-plats vald.');
   const parsed=parseAi(JSON.stringify(result),current.place.id);
@@ -8467,6 +8634,7 @@ async function writeProposalToWme(key,options={}){
   }
   if(!current.aiResults)current.aiResults={};
   current.aiResults[source]=parsed;
+  logChargingOperatorSources(parsed,source);
   current.activeAiSource=source;
   current.ai=parsed;
   paint();
@@ -9926,6 +10094,9 @@ async function writeProposalToWme(key,options={}){
      <label style="display:flex;align-items:center;gap:4px;white-space:nowrap">Granska med
       <select id="wpi-map-review-mode" style="height:25px;box-sizing:border-box;padding:0 5px"><option value="gpt">GPT</option><option value="gemini">Gemini</option><option value="both">Båda</option></select>
      </label>
+     <label style="display:flex;align-items:center;gap:3px;white-space:nowrap" title="Granskas en plats bara med GPT eller bara med Gemini, och tjänsten misslyckas eller ger ett svagt svar (sökningen misslyckades, inga källor eller inget verifierat fält), startar den andra tjänsten automatiskt. En gång per plats. Gäller också granskningar som startas från panelen.">
+      <input type="checkbox" id="wpi-map-ai-fallback">Byt AI vid fel
+     </label>
      <button id="wpi-map-batch" type="button">Granska alla</button>
      <span id="wpi-map-gpt-message" role="status" style="color:#52616b"></span>
     </div>
@@ -9943,6 +10114,12 @@ async function writeProposalToWme(key,options={}){
   document.body.appendChild(ov);
   const modeSelect=ov.querySelector('#wpi-map-review-mode');
   modeSelect.value=mapReviewMode;
+  const fallbackBox=ov.querySelector('#wpi-map-ai-fallback');
+  fallbackBox.checked=wpiAiFallbackEnabled();
+  fallbackBox.onchange=()=>{
+   GM_setValue(WPI_AI_FALLBACK_KEY,fallbackBox.checked);
+   mapGptMessage(fallbackBox.checked?'Byt AI vid fel är på.':'Byt AI vid fel är av.');
+  };
   modeSelect.onchange=()=>{
    mapReviewMode=modeSelect.value;
    GM_setValue('wpi-map-review-mode',mapReviewMode);
@@ -11160,11 +11337,13 @@ async function writeProposalToWme(key,options={}){
    background:true
   };
  }
- async function startQueuedMapReview({id,mode,queuedAt}){
+ async function startQueuedMapReview({id,mode,queuedAt,fallbackFrom=''}){
   if(Date.now()-queuedAt>1000)wpiDiag('map-start-dequeued',{waitMs:Date.now()-queuedAt});
   const startedAt=Date.now();
   const userPlace=String(selectedVenueId()||'');
-  const background=!!userPlace&&userPlace!==String(id)&&userPlace!==mapQueueSelectedId;
+  // Ett automatiskt byte (0.18.46) väljer aldrig om platsen i WME, utom när användaren redan har
+  // platsen vald. Annars kunde bytet ta bort det användaren hade markerat.
+  const background=fallbackFrom?userPlace!==String(id):!!userPlace&&userPlace!==String(id)&&userPlace!==mapQueueSelectedId;
   let googleState='',context=null;
   if(background){
    context=aiContextForVenue(String(id));
@@ -11198,6 +11377,7 @@ async function writeProposalToWme(key,options={}){
   }
   const gpt=mode==='gemini'?null:startChatgptReview(id,true,mapStartedAt,prepared);
   wpiDiag('map-start-read',{readMs:Date.now()-startedAt,prepared:!!prepared,google:googleState});
+  if(fallbackFrom)wpiDiag('ai-fallback-started',{from:fallbackFrom,to:mode,started:!!(gpt||gemini)});
   const started=[gpt&&'GPT',gemini&&'Gemini'].filter(Boolean);
   if(started.length===1&&mode==='both')mapGptMessage((gpt?'Gemini':'GPT')+' kunde inte starta.');
   else if(started.length)mapGptMessage('');
@@ -11377,7 +11557,7 @@ async function writeProposalToWme(key,options={}){
    watchChatgptJob(review);
    // Plats-ID och WME-namn gör att loggen kan kopplas till rätt plats vid analys.
    wpiDiag('request-created',{placeId,place:review.placeName.slice(0,80),googlePlace:aiContext.googlePlaceState||'',promptChars:prompt.length,foreground:false,reuse,
-    ...(chargingData?{chargingLists:chargingListCounts(chargingData)}:{}),...(pastedText?{purpose}:{})},token);
+    ...(chargingData?{chargingLists:chargingListCounts(chargingData),chargingOperator:chargingOperatorDiag(aiContext,chargingData)}:{}),...(pastedText?{purpose}:{})},token);
    GM_setValue(wpiChatgptJobKey(lane.id),{token,prompt,placeId,conversationMarker,createdAt,temporary,
     conversationPath,workerOwner:review.workerOwner});
    // Frågan är sparad, men fliken öppnas först när inget Gemini-jobb arbetar.
@@ -11689,7 +11869,7 @@ async function writeProposalToWme(key,options={}){
    const transport=legacy?'gemini-web-streamgenerate':'gemini-web-chat';
    wpiDiag('gemini-request-created',{placeId,place:String(aiContext.place.name||placeId).slice(0,80),googlePlace:aiContext.googlePlaceState||'',
     sourceSearch:!!sourcePrompt,sourceHint:!!hint,legacy,transport,flow,
-    ...(chargingData?{chargingLists:chargingListCounts(chargingData)}:{}),...(pastedText?{purpose,chars:pastedText.length}:{})},token);
+    ...(chargingData?{chargingLists:chargingListCounts(chargingData),chargingOperator:chargingOperatorDiag(aiContext,chargingData)}:{}),...(pastedText?{purpose,chars:pastedText.length}:{})},token);
    let sourceEvidence;
    if(hint&&!legacy){
     const sourceUrl=new URL(hint);
@@ -11770,6 +11950,60 @@ async function writeProposalToWme(key,options={}){
   }catch(_){}
  };
 
+ // 0.18.46: byte till den andra AI-tjänsten. När bara en tjänst används och den misslyckas,
+ // eller svaret är svagt (sökningen misslyckades, inga källor eller inget verifierat fält),
+ // ställs platsen i startkön för den andra tjänsten. En gång per plats och session, och bara om
+ // den andra tjänsten inte redan granskar eller har granskat platsen. Kör man båda finns redan
+ // ett andra svar. Inklistrad text har en egen regel (0.18.4). Vid full kapacitet väntar bytet
+ // på en ledig plats i högst 15 minuter. Ingen text ur frågan eller svaret loggas.
+ const aiFallbackDone=new Set();
+ const aiFallbackPending=[];
+ const aiServiceName=key=>key==='gpt'?'GPT':'Gemini';
+ const aiFallbackReasonText={'error':'misslyckades','search-failed':'kunde inte söka på webben','no-sources':'gav inga källor','nothing-verified':'verifierade inget fält'};
+ function aiWeakAnswerReason(result,{noSources=false,searchFailed=false}={}){
+  const stats=wpiAnswerStats(result);
+  if(searchFailed||geminiSaysSearchFailed(String(result?.summary||'')))return 'search-failed';
+  if(noSources||!stats.sources)return 'no-sources';
+  if(!(stats.OK+stats.SA+stats.AV))return 'nothing-verified';
+  return '';
+ }
+ function queueAiFallback(review,from,reason){
+  try{
+   if(!review||review.purpose==='pasted-text'||!wpiAiFallbackEnabled())return false;
+   const id=String(review.placeId||'');
+   if(!id||aiFallbackDone.has(id))return false;
+   const to=from==='gpt'?'gemini':'gpt';
+   const other=to==='gpt'?mapGptReviews.get(id):mapGeminiReviews.get(id);
+   if(other||mapStartPending(id,aiServiceName(to))||mapBatchPending(id,aiServiceName(to)))return false;
+   aiFallbackDone.add(id);
+   const name=String(review.placeName||id);
+   aiFallbackPending.push({id,mode:to,from,reason,name,at:Date.now()});
+   wpiDiag('ai-fallback-queued',{from,to,reason},review.token);
+   const text=`${name} – ${aiServiceName(from)} ${aiFallbackReasonText[reason]||'misslyckades'}. ${aiServiceName(to)} tar över.`;
+   mapGptMessage(text);
+   if(String(current?.place?.id||'')===id)note(text);
+   setTimeout(pumpAiFallbacks,0);
+   return true;
+  }catch(_){return false;}
+ }
+ function pumpAiFallbacks(){
+  for(const item of [...aiFallbackPending]){
+   const blocked=mapReviewBlock(item.id,item.mode,true);
+   if(blocked&&mapBatchCapacityBlock(blocked)&&Date.now()-item.at<15*60*1000)continue;
+   aiFallbackPending.splice(aiFallbackPending.indexOf(item),1);
+   if(blocked){
+    wpiDiag('ai-fallback-skipped',{from:item.from,to:item.mode,capacity:mapBatchCapacityBlock(blocked)});
+    mapGptMessage(item.name+' – '+aiServiceName(item.mode)+' kunde inte ta över: '+blocked);
+    continue;
+   }
+   mapStartQueue.push({id:item.id,mode:item.mode,name:item.name,queuedAt:Date.now(),fallbackFrom:item.from});
+   wpiDiag('map-start-queued',{queue:mapStartItems().length,fallback:true});
+   updateMapGptStatus();
+   updateMapGeminiStatus();
+   ensureMapStartRun();
+  }
+ }
+
  const finishChatgptReview=(review,state)=>{
   if(['running','waiting'].includes(review.state))stopWatchingChatgptReview(review);
   review.state=state;
@@ -11782,6 +12016,7 @@ async function writeProposalToWme(key,options={}){
   showChatgptPlaces();
   if(review.mapRow&&document.getElementById('wpi-map-status-overlay'))renderMapStatus();
   else updateMapGptStatus();
+  if(state==='error')try{queueAiFallback(review,'gpt','error');}catch(_){}
  };
 
  // Samma stopp används när ChatGPT nått sin användningsgräns (0.18.1).
@@ -11861,6 +12096,8 @@ async function writeProposalToWme(key,options={}){
 
   if(st && st.at!==review.lastStatus){
    review.lastStatus=st.at;
+   // 0.18.46: tiden räknas från att frågan skickades, inte från att granskningen skapades.
+   if(st.state==='sent'&&!review.sentAt){review.sentAt=st.at||now;saveChatgptReview(review);}
    wpiDiag('wme-observed-status',{state:st.state,message:String(st.message||'').slice(0,400),
     statusAgeMs:now-st.at,answerPresent:!!answer?.json},token);
    if(selected && st.state!=='error' && st.state!=='answer-ready')note('ChatGPT: '+st.message);
@@ -11872,6 +12109,11 @@ async function writeProposalToWme(key,options={}){
     review.finishedAt=answer.copiedAt||now;
     review.state='ready';
     saveChatgptReview(review);
+    // Kontrollen av svaga svar får aldrig stoppa mottagningen av svaret.
+    try{
+     const weak=review.purpose==='pasted-text'?'':aiWeakAnswerReason(review.result);
+     if(weak){wpiDiag('ai-weak-answer',{service:'gpt',reason:weak},token);queueAiFallback(review,'gpt',weak);}
+    }catch(_){}
     lane.path=review.temporary?'':(wpiConversationPath(answer.conversationPath)||lane.path);
     completeChatgptLane(lane);
     stopWatchingChatgptReview(review);
@@ -11909,8 +12151,12 @@ async function writeProposalToWme(key,options={}){
     return;
    }
   }else if(review.tabClosedAt)delete review.tabClosedAt;
-  if(now-review.createdAt>=10*60*1000){
-   wpiDiag('review-time-limit',{state:st?.state||'none'},token);
+  // 0.18.46: 10 minuter från att frågan skickades. Före sändningen räknas från att fliken
+  // öppnades, så att väntan på Gemini inte äter av tiden. Förut räknades från att
+  // granskningen skapades, inklusive väntan på Gemini (median 41 s, som mest 9 min).
+  const limitFrom=review.sentAt||review.launchedAt||review.createdAt;
+  if(now-limitFrom>=10*60*1000){
+   wpiDiag('review-time-limit',{state:st?.state||'none',from:review.sentAt?'sent':review.launchedAt?'launched':'created'},token);
    review.message='GPT stoppades efter 10 minuter utan komplett svar';
    closeChatgptLane(lane);
    finishChatgptReview(review,'error');
@@ -12025,6 +12271,7 @@ async function writeProposalToWme(key,options={}){
      note('Gemini har nått sin användningsgräns. ChatGPT tolkar texten i stället…');
    },0);
   }
+  if(state==='error'&&review)try{queueAiFallback(review,'gemini','error');}catch(_){}
  }
 
  // Gemini svarade utan källor (0.18.2). Fliken stängs och jobbet ställs sist i kön. Nästa
@@ -12261,6 +12508,15 @@ async function writeProposalToWme(key,options={}){
     saveGeminiReview(active);
     refreshGeminiMap(active);
     if(answer.noSources)mapGptMessage(active.placeName+' – '+(answer.searchFailed?WPI_GEMINI_NO_SEARCH_MESSAGE:WPI_GEMINI_NO_SOURCES_MESSAGE));
+    if(active.purpose!=='pasted-text'){
+     try{
+      let parsed=null;
+      try{parsed=parseAi(String(answer.json),active.placeId,active.wmeValues);}catch(_){}
+      const flags={noSources:!!answer.noSources,searchFailed:!!answer.searchFailed};
+      const weak=parsed?aiWeakAnswerReason(parsed,flags):flags.searchFailed?'search-failed':flags.noSources?'no-sources':'';
+      if(weak){wpiDiag('ai-weak-answer',{service:'gemini',reason:weak},active.token);queueAiFallback(active,'gemini',weak);}
+     }catch(_){}
+    }
    }
    prepareGeminiAnswer(active,answer);
    if(selected&&!writingToWme&&!active.importing)void importGeminiAnswer(active,answer);
@@ -12305,6 +12561,8 @@ async function writeProposalToWme(key,options={}){
   updateMapGeminiStatus();
   syncGeminiFault();
   if(el('gemini-testdata')?.open)showGeminiTestdata();
+  // Byten som väntar på en ledig plats (0.18.46). Ett fel här får inte stoppa varvet.
+  try{pumpAiFallbacks();}catch(_){}
  };
  setInterval(pollGeminiAnswer,1500);
 
